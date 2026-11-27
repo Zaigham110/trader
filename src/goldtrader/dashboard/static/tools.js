@@ -189,7 +189,7 @@ async function loadRiskMini() {
   if (GT.page !== "overview" || document.hidden) return;
   let r; try { r = await get("/api/risk"); } catch (e) { return; }
   let c = $("riskMini");
-  if (!c) { c = el("div", "card t-risk"); c.id = "riskMini"; $("ctlSlot").after(c); }
+  if (!c) { c = el("div", "card t-risk"); c.id = "riskMini"; $("ovSide").appendChild(c); }
   clear(c); c.appendChild(el("h2", null, "Risk used"));
   const want = ["day", "week", "drawdown"], names = {day: "Today", week: "This week", drawdown: "From peak"};
   for (const m of (r.meters || []).filter(m => want.includes(m.key))) {
@@ -200,17 +200,22 @@ async function loadRiskMini() {
     row.title = m.label + ": " + (m.used != null ? f2(m.used) : "–") + " of " + (m.limit != null ? f2(m.limit) : "–") + " " + m.unit;
     c.appendChild(row);
   }
+  const nx = el("div", "next-ev"); nx.id = "nextEv"; c.appendChild(nx); countdown();
 }
 
-/* ---------- next event countdown in the stat strip ---------- */
+/* ---------- next news event, counted down in the risk card ---------- */
 function countdown() {
-  if (!snap || GT.page !== "overview") return;
-  const ev = snap.calendar.find(e => e.impact === "high") || snap.calendar[0], strip = $("ovCards");
-  if (!ev || !strip || !strip.lastChild) return;
-  const left = ev.time_ms - (snap.now_ms + (Date.now() - lastOk)), s = strip.lastChild.querySelector(".s");
-  if (!s || left < 0) return;
+  const box = $("nextEv");
+  if (!snap || !box || GT.page !== "overview") return;
+  const ev = snap.calendar.find(e => e.impact === "high") || snap.calendar[0];
+  clear(box);
+  if (!ev) { box.appendChild(el("span", "dim", "No news events stored")); return; }
+  const left = ev.time_ms - (snap.now_ms + (Date.now() - lastOk));
   const d = Math.floor(left / 86400e3), h = Math.floor(left / 3600e3) % 24, m = Math.floor(left / 60e3) % 60;
-  s.textContent = "in " + (d ? d + "d " + h + "h" : h ? h + "h " + m + "m" : m + "m " + Math.floor(left / 1000) % 60 + "s") + " · " + ev.title;
+  const when = left < 0 ? "now" : "in " + (d ? d + "d " + h + "h" : h ? h + "h " + m + "m" : m + "m " + Math.floor(left / 1000) % 60 + "s");
+  box.appendChild(el("span", "dim", ev.impact === "high" ? "Next high-impact news" : "Next news"));
+  const v = el("span", "next-v"); v.appendChild(el("span", null, ev.title)); v.appendChild(el("span", "dim num", " " + when)); box.appendChild(v);
+  box.title = dateHm(ev.time_ms) + (ev.impact === "high" ? ". New entries pause around it." : "");
 }
 
 /* ---------- trades page: P&L calendar and CSV export ---------- */
@@ -293,7 +298,20 @@ alLoad(); drawBell();
 $("bellBtn").addEventListener("click", () => openAlerts(false));
 $("priceAlertBtn").addEventListener("click", () => openAlerts(true));
 document.addEventListener("click", e => { const p = $("alPanel"); if (!p.hidden && !p.contains(e.target) && !e.target.closest("#bellBtn, #priceAlertBtn")) p.hidden = true; });
-$("keysBtn").addEventListener("click", keyHelp);
+$("keysBtn").addEventListener("click", () => { closeMenu(); keyHelp(); });
+function closeMenu(focusBtn) { const m = $("viewMenu"); if (m.hidden) return; m.hidden = true; $("viewBtn").setAttribute("aria-expanded", "false"); if (focusBtn) $("viewBtn").focus(); }
+function themeLabel() { $("themeItem").firstChild.textContent = $("themeBtn").textContent + " "; }
+$("viewBtn").addEventListener("click", () => {
+  const m = $("viewMenu"); m.hidden = !m.hidden; $("viewBtn").setAttribute("aria-expanded", m.hidden ? "false" : "true");
+  if (!m.hidden) { themeLabel(); m.querySelector("button").focus(); }
+});
+$("themeItem").addEventListener("click", () => { $("themeBtn").click(); themeLabel(); });
+$("viewMenu").addEventListener("keydown", e => {
+  const items = [...$("viewMenu").querySelectorAll("button")], i = items.indexOf(document.activeElement);
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus(); }
+  if (e.key === "Escape") { e.stopPropagation(); closeMenu(true); }
+});
+document.addEventListener("click", e => { if (!e.target.closest(".menu-wrap")) closeMenu(false); });
 const _renderTools = render;
 render = function () { _renderTools(); if (snap) watch(snap); };
 const _drawChartTools = drawChart;
@@ -303,5 +321,6 @@ drawTrades = function () { _drawTradesTools(); drawPnlCalendar(); };
 const _ovHook = GT.hooks.overview;
 GT.hooks.overview = (...a) => { if (_ovHook) _ovHook(...a); loadRiskMini(); };
 setInterval(loadRiskMini, 10000); setInterval(drawLink, 1000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) loadSnap(); });  // fresh data at once on return setInterval(countdown, 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) loadSnap(); });  // fresh data at once on return
+setInterval(countdown, 1000);
 loadRiskMini();

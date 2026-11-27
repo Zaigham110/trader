@@ -16,6 +16,7 @@ function gtShow(key) {
   const pages = [...document.querySelectorAll(".page")];
   if (!pages.some(p => p.dataset.page === key) || !GT.ready(key)) key = "overview";
   GT.page = key;
+  document.body.dataset.page = key;
   for (const p of pages) p.hidden = p.dataset.page !== key;
   for (const a of document.querySelectorAll("[data-nav]")) {
     const on = a.dataset.nav === key;

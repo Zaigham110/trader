@@ -26,7 +26,7 @@ function setup(canvas) {
   const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
   if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
   const g = canvas.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
-  g.font = "11px ui-monospace, Consolas, monospace"; g.textBaseline = "middle";
+  g.font = "12px " + (css("--sans") || "sans-serif"); g.textBaseline = "middle";
   return [g, w, h];
 }
 function label(g, text, x, y, bg, fg) {
@@ -81,65 +81,70 @@ function drawChart() {
     $("ohlc").textContent = `${dayHm(c[0] * 1000)}  O ${f2(c[1])}  H ${f2(c[2])}  L ${f2(c[3])}  C ${f2(c[4])}`;
   } else { const c = candles[n - 1]; $("ohlc").textContent = `O ${f2(c[1])}  H ${f2(c[2])}  L ${f2(c[3])}  C ${f2(c[4])}`; }
 }
-function drawEquity() {
-  const [g, W, H] = setup($("equity")), pts = snap ? snap.equity : [], dim = css("--dim"), gold = css("--gold");
-  if (pts.length < 2) { g.fillStyle = dim; g.textAlign = "center"; g.fillText("Equity curve appears as snapshots build up", W / 2, H / 2); return; }
-  let lo = Infinity, hi = -Infinity; for (const p of pts) { if (p[1] < lo) lo = p[1]; if (p[1] > hi) hi = p[1]; }
-  const pad = (hi - lo) * 0.15 || Math.max(1, hi * 0.002); lo -= pad; hi += pad;
-  const t0 = pts[0][0], t1 = pts[pts.length - 1][0] || t0 + 1, padR = 66, cw = W - padR;
-  const x = t => (t - t0) / ((t1 - t0) || 1) * cw, y = v => 6 + (hi - v) / (hi - lo) * (H - 12);
-  g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(x(p[0]), y(p[1])) : g.moveTo(x(p[0]), y(p[1])));
-  g.strokeStyle = gold; g.lineWidth = 2; g.stroke();
-  g.lineTo(cw, H); g.lineTo(0, H); g.closePath(); const gr = g.createLinearGradient(0, 0, 0, H); gr.addColorStop(0, "rgba(232,184,74,.28)"); gr.addColorStop(1, "rgba(232,184,74,0)"); g.fillStyle = gr; g.fill();
-  g.fillStyle = dim; g.textAlign = "left"; g.fillText(f2(hi - pad), cw + 6, y(hi - pad)); g.fillText(f2(lo + pad), cw + 6, y(lo + pad));
-}
+function drawEquity() { /* the overview no longer draws an equity sparkline (D-090) */ }
 
 /* ---------- panels ---------- */
 function pill(text, state) { const p = el("span", "pill"); p.appendChild(el("span", "dot " + (state || ""))); p.appendChild(el("span", null, text)); return p; }
+const SESSION = {OPEN: "Market open", PRE_BREAK_BUFFER: "Daily break is close", CLOSE_ONLY: "Broker allows closes only", CLOSED: "Market closed",
+  NEWS_WINDOW: "High-impact news window", FIX_WINDOW: "Gold fix window", STALE: "No fresh prices"};
+const sessionText = x => SESSION[x] || String(x || "Market state unknown").replace(/_/g, " ").toLowerCase();
+/* the whole system in one sentence for the header, the most serious thing first (D-090) */
+function systemStatus(s) {
+  const gw = s.gateway, stale = s.processes.filter(p => p.stale);
+  if (s.incidents.length) return ["bad", s.incidents.length + (s.incidents.length === 1 ? " open incident" : " open incidents")];
+  if (!s.gateway_reachable || !gw) return ["bad", "Gateway not reachable"];
+  if (stale.length) return ["bad", stale.map(p => p.process).join(", ") + " not responding"];
+  if (gw.kill_switch) return ["bad", "Kill switch on: trading stopped"];
+  if (gw.paused) return ["warn", "Entries paused by you"];
+  if (gw.cooldown_until_ms > s.now_ms) return ["warn", "Loss pause until " + hm(gw.cooldown_until_ms)];
+  if (gw.session !== "OPEN") return ["warn", sessionText(gw.session) + ": no new entries"];
+  if (!gw.entries_allowed) return ["warn", "New entries blocked"];
+  return ["ok", "Market open, entries allowed"];
+}
 function renderHeader(s) {
   const gw = s.gateway;
-  $("symbol").textContent = s.symbol;
-  $("bid").textContent = gw ? f3(gw.bid) : (candles.length ? f3(candles[candles.length - 1][4]) : "–");
-  $("ask").textContent = gw && gw.ask != null ? "ask " + f3(gw.ask) : "";
-  $("spread").textContent = gw && gw.spread_pips != null ? "spread " + Number(gw.spread_pips).toFixed(1) + " pips · ATR " + (gw.atr != null ? f2(gw.atr) : "–") : "";
-  const pills = $("pills"); clear(pills);
-  const allOk = s.processes.length && s.processes.every(p => !p.stale && p.status === "ok");
-  if (allOk) { const p = pill("All services ok", "ok"); p.title = s.processes.map(x => x.process).join(", ") + ": running"; pills.appendChild(p); }
-  else for (const p of s.processes) pills.appendChild(pill(p.process + (p.stale ? " stale " + Math.round(p.age_s) + "s" : " " + p.status), p.stale ? "bad" : (p.status === "ok" ? "ok" : "warn")));
-  if (gw) {
-    pills.appendChild(pill("session " + gw.session, gw.session === "OPEN" ? "ok" : "warn"));
-    const lossPause = gw.cooldown_until_ms > s.now_ms; const canEnter = gw.entries_allowed && !gw.paused && !gw.kill_switch && !lossPause; pills.appendChild(pill(canEnter ? "entries allowed" : "entries blocked", canEnter ? "ok" : "warn"));
-    if (gw.kill_switch) pills.appendChild(pill("KILL SWITCH ON", "bad"));
-    if (gw.paused) pills.appendChild(pill("paused", "warn"));
-    if (lossPause) pills.appendChild(pill("loss pause until " + hm(gw.cooldown_until_ms), "warn"));
-  }
-  if (s.incidents.length) pills.appendChild(pill(s.incidents.length + " open incident" + (s.incidents.length === 1 ? "" : "s"), "bad"));
-  pills.appendChild(pill("AI $" + f2(s.costs.today) + " today", ""));
+  $("bid").textContent = gw ? f2(gw.bid) : (candles.length ? f2(candles[candles.length - 1][4]) : "–");
+  $("ask").textContent = "";
+  $("spread").textContent = gw && gw.spread_pips != null ? "spread " + Number(gw.spread_pips).toFixed(1) : "";
+  const [lvl, text] = systemStatus(s), st = $("status");
+  st.className = "status " + lvl; st.lastChild.textContent = text;
+  st.title = s.processes.map(p => p.process + (p.stale ? " not responding" : " running")).join(", ")
+    + (gw ? ". Session " + gw.session + ". ATR " + (gw.atr != null ? f2(gw.atr) : "–") : "") + ". AI calls today $" + f2(s.costs.today) + ". Open Risk & health for details.";
   const b = $("banner"), msgs = [];
-  if (!s.gateway_reachable) msgs.push("Gateway is not reachable. Account and price figures below are the last recorded ones.");
-  for (const i of s.incidents) msgs.push("Incident: " + i.kind + " — " + i.summary);
+  if (!s.gateway_reachable) msgs.push("Gateway is not reachable. Account and price figures are the last recorded ones.");
+  for (const i of s.incidents) msgs.push("Incident: " + i.kind + ": " + i.summary);
   b.textContent = msgs.join("  "); b.classList.toggle("show", msgs.length > 0);
 }
 function kv(parent, k, v, cls) { parent.appendChild(el("span", "dim", k)); parent.appendChild(el("span", cls, v)); }
+/* overview: the hero figures and the "Your position" card */
 function renderAccount(s) {
-  const gw = s.gateway, lastEq = s.equity.length ? s.equity[s.equity.length - 1][1] : null;
-  $("equityNow").textContent = (gw && gw.equity != null ? f2(gw.equity) : f2(lastEq)) + " USD";
-  const a = $("acct"); clear(a);
-  if (gw) {
-    kv(a, "Balance", f2(gw.balance)); kv(a, "Day P&L", signed(gw.day_pnl), gw.day_pnl > 0 ? "up" : gw.day_pnl < 0 ? "down" : "");
-    kv(a, "Free margin", f2(gw.margin_free));
-  }
-  kv(a, "Trades today", s.trades.today.n + "  (" + signed(s.trades.today.net_pnl) + ")");
-  kv(a, "All trades", s.trades.all.n + (s.trades.all.hit_rate != null ? "  ·  " + Math.round(s.trades.all.hit_rate * 100) + "% wins" : ""));
+  const gw = s.gateway, lastEq = s.equity.length ? s.equity[s.equity.length - 1][1] : null, today = s.trades.today;
+  $("heroEq").textContent = gw && gw.equity != null ? f2(gw.equity) : f2(lastEq);
+  $("heroEqS").textContent = gw ? "Balance " + f2(gw.balance) : "Last recorded: the gateway is not reachable";
+  const day = $("heroDay"); day.textContent = gw ? signed(gw.day_pnl) : "–";
+  day.className = "fig-v num " + (gw ? (gw.day_pnl > 0 ? "up" : gw.day_pnl < 0 ? "down" : "") : "");
+  $("heroDayS").textContent = today.n + (today.n === 1 ? " trade closed" : " trades closed");
+  if (gw && gw.bid != null && lastBid == null) $("heroBid").textContent = f2(gw.bid);
+  $("heroBidS").textContent = gw && gw.spread_pips != null ? "Spread " + Number(gw.spread_pips).toFixed(1) + " pips" : "No live price";
   const box = $("positions"); clear(box);
-  if (!s.positions.length) { box.appendChild(el("div", "empty", "No open positions")); return; }
+  if (!s.positions.length) {
+    const f = el("div", "flat"); f.appendChild(el("div", "pos-big", "No open position"));
+    const [lvl, why] = systemStatus(s);
+    f.appendChild(el("div", "dim", lvl === "ok" ? "Waiting for the rule to signal a trade." : why + "."));
+    box.appendChild(f); return;
+  }
   for (const p of s.positions) {
-    const r = el("div", "pos");
-    r.appendChild(el("span", "tag " + (p.side === "long" || p.side === "buy" ? "long" : "short"), p.side));
-    r.appendChild(el("span", "num", p.volume + " @ " + f2(p.price_open)));
-    r.appendChild(el("span", "num " + (p.profit > 0 ? "up" : p.profit < 0 ? "down" : ""), p.profit != null ? signed(p.profit) : ""));
-    r.appendChild(el("span")); r.appendChild(el("span", "num dim", "stop " + f2(p.sl) + " · target " + f2(p.tp))); r.appendChild(el("span"));
-    box.appendChild(r);
+    const long = p.side === "long" || p.side === "buy", px = gw ? (long ? gw.bid : gw.ask) : null, r = el("div", "pos");
+    const top = el("div", "pos-top"); top.appendChild(el("span", "tag " + (long ? "long" : "short"), long ? "Long" : "Short"));
+    top.appendChild(el("span", "num", p.volume + " lot at " + f2(p.price_open))); r.appendChild(top);
+    r.appendChild(el("div", "pos-big num " + (p.profit > 0 ? "up" : p.profit < 0 ? "down" : ""), p.profit != null ? signed(p.profit) + " USD" : "–"));
+    const k = el("div", "kv num");
+    for (const [name, lvl] of [["Stop", p.sl], ["Target", p.tp]]) {
+      const v = el("span", null, lvl ? f2(lvl) : "none");
+      if (lvl && px != null) { v.appendChild(el("span", "away dim", " (" + f2(Math.abs(px - lvl)) + " away)")); v.title = f2(Math.abs(px - lvl)) + " from the current price"; }
+      k.appendChild(el("span", "dim", name)); k.appendChild(v);
+    }
+    r.appendChild(k); box.appendChild(r);
   }
 }
 const STEP_NAMES = {gateway_state: "Market state", context: "Context", risk_advisor: "Risk advisor", strategy: "Strategy", route: "Route", gate: "Gate", intent: "Order sent", result: "Result"};
@@ -197,17 +202,24 @@ function renderLists(s) {
   const feed = $("feed"); clear(feed);
   if (!s.feed.length) feed.appendChild(el("div", "empty", "No activity recorded yet"));
   for (const f of s.feed) { const r = el("div", "row " + f.level); r.appendChild(el("span", "t", hm(f.at_ms))); const x = el("span", "x"); x.appendChild(el("span", "who", f.who.replace("_", " "))); x.appendChild(document.createTextNode(f.text)); r.appendChild(x); feed.appendChild(r); }
-  const tr = $("trades"); clear(tr);
-  $("tradeSum").textContent = s.trades.all.n ? "Net " + signed(s.trades.all.net_pnl) + " USD over " + s.trades.all.n + " trades, after all costs" : "";
-  if (!s.trades.recent.length) tr.appendChild(el("div", "empty", "No closed trades yet. The system enters only when the strategy signals and the Strategy agent agrees."));
-  else {
-    const t = el("table"), h = el("tr"); for (const k of ["Closed", "Side", "Entry", "Exit", "R", "Net USD", "Why"]) h.appendChild(el("th", null, k)); t.appendChild(h);
-    for (const x of s.trades.recent) { const r = el("tr");
-      r.appendChild(el("td", "num dim", dayHm(x.exit_ms))); const sd = el("td"); sd.appendChild(el("span", "tag " + (x.side === "long" ? "long" : "short"), x.side)); r.appendChild(sd);
-      r.appendChild(el("td", "num", f2(x.entry_price))); r.appendChild(el("td", "num", f2(x.exit_price)));
-      r.appendChild(el("td", "num", x.r_multiple != null ? x.r_multiple.toFixed(2) : "–")); r.appendChild(el("td", "num " + (x.net_pnl > 0 ? "up" : "down"), signed(x.net_pnl)));
-      r.appendChild(el("td", "dim", x.exit_reason)); t.appendChild(r); }
-    tr.appendChild(t);
+  const tr = $("ovTrades"); clear(tr);
+  const all = s.trades.all;
+  const ha = $("heroAll");  // the "All trades" figure on the overview (D-090)
+  if (ha) {
+    ha.textContent = all.n ? signed(all.net_pnl) : "–";
+    ha.className = "fig-v num " + (all.net_pnl > 0 ? "up" : all.net_pnl < 0 ? "down" : "");
+    $("heroAllS").textContent = all.n ? all.n + " trades" + (all.hit_rate != null ? ", " + Math.round(all.hit_rate * 100) + "% won" : "") : "No closed trades yet";
+  }
+  if (!s.trades.recent.length) tr.appendChild(el("div", "empty", "No closed trades yet. The system enters only when the strategy signals."));
+  for (const x of s.trades.recent.slice(0, 6)) {
+    const r = el("button", "trow"), long = x.side === "long"; r.type = "button"; r.title = "Open this trade";
+    r.appendChild(el("span", "tag " + (long ? "long" : "short"), long ? "Long" : "Short"));
+    r.appendChild(el("span", "trow-what num", f2(x.entry_price) + " to " + f2(x.exit_price)));
+    r.appendChild(el("span", "trow-why dim", typeof exitLabel === "function" ? exitLabel(x.exit_reason) : x.exit_reason));
+    r.appendChild(el("span", "trow-when dim num", dayHm(x.exit_ms)));
+    r.appendChild(el("span", "trow-pnl num " + (x.net_pnl > 0 ? "up" : "down"), signed(x.net_pnl)));
+    r.addEventListener("click", () => { if (typeof openTrade === "function") openTrade(x.trade_id); });
+    tr.appendChild(r);
   }
   const cal = $("calendar"); clear(cal);
   if (!s.calendar.length) cal.appendChild(el("div", "empty", "No upcoming events stored"));
@@ -394,7 +406,7 @@ function drawStage() {
   for (const p of particles) {
     if (t < p.t0) continue;
     const u = (t - p.t0) / p.dur, e = u * u * (3 - 2 * u), [x1, y1] = P(p.a), [x2, y2] = P(p.b), col = css(p.col);
-    g.shadowColor = col; g.shadowBlur = 12; g.fillStyle = col; g.globalAlpha = Math.min(1, 4 * (1 - u));
+    g.shadowBlur = 0; g.fillStyle = col; g.globalAlpha = Math.min(1, 4 * (1 - u));
     g.beginPath(); g.arc(x1 + (x2 - x1) * e, y1 + (y2 - y1) * e, 4, 0, 6.3); g.fill();
   }
   g.shadowBlur = 0; g.globalAlpha = 1;
@@ -403,12 +415,12 @@ function drawStage() {
     if (busy && !calm && t - n.lastEmit > 380) { n.lastEmit = t; for (const e of EDGES) if (e[1] === k && !e[2]) emit(e[0], k, "--gold", 1); }
     const fl = t - n.flashAt;
     if (n.flashAt && fl < 1400) { const u = fl / 1400; g.strokeStyle = css(n.flashCol); g.globalAlpha = 1 - u; g.lineWidth = 3; g.beginPath(); g.arc(x, y, R + 4 + u * 26, 0, 6.3); g.stroke(); g.globalAlpha = 1; }
-    if (busy) { g.shadowColor = gold; g.shadowBlur = 22; }
+    /* no glow around a busy node: its ring and colour say it is working */
     g.fillStyle = panel; g.beginPath(); g.arc(x, y, R, 0, 6.3); g.fill(); g.shadowBlur = 0;
     g.lineWidth = busy ? 2.5 : 1.5; g.strokeStyle = busy ? gold : (n.bad ? css("--down") : line); g.beginPath(); g.arc(x, y, R, 0, 6.3); g.stroke();
     if (busy) { const a = calm ? 0 : t / 260; g.strokeStyle = css("--gold2"); g.lineWidth = 3; g.beginPath(); g.arc(x, y, R + 6, a, a + 1.9); g.stroke(); g.beginPath(); g.arc(x, y, R + 6, a + 3.14, a + 5.04); g.stroke(); }
     g.fillStyle = busy ? gold : text; g.font = "600 12px Segoe UI, system-ui, sans-serif"; g.textAlign = "center"; g.fillText(n.ab, x, y + 1);
-    g.fillStyle = busy ? text : dim; g.font = "11px Segoe UI, system-ui, sans-serif"; g.fillText(n.name, x, y + R + 13);
+    g.fillStyle = busy ? text : dim; g.font = "12px Segoe UI, system-ui, sans-serif"; g.fillText(n.name, x, y + R + 13);
   }
 }
 function frame() {
@@ -457,8 +469,8 @@ const seenRuns = new Map(); let liveInit = false, seenCycle = null, seenSteps = 
 function onLive(L) {
   const t = L.tick;
   if (t && t.bid != null) {
-    const b = $("bid"); b.textContent = f3(t.bid); $("ask").textContent = t.ask != null ? "ask " + f3(t.ask) : "";
-    if (lastBid != null && t.bid !== lastBid) { b.classList.remove("flash-up", "flash-down"); void b.offsetWidth; b.classList.add(t.bid > lastBid ? "flash-up" : "flash-down"); if (liveInit) flash("market", t.bid > lastBid ? "--up" : "--down"); }
+    const b = $("heroBid"); $("bid").textContent = f2(t.bid); b.textContent = f2(t.bid);
+    if (lastBid != null && t.bid !== lastBid) { b.classList.remove("flash-up", "flash-down"); void b.offsetWidth; b.classList.add(t.bid > lastBid ? "flash-up" : "flash-down"); b.dataset.dir = t.bid > lastBid ? "up" : "down"; if (liveInit) flash("market", t.bid > lastBid ? "--up" : "--down"); }
     lastBid = t.bid;
   }
   const beat = Math.max(0, ...L.processes.map(p => p.last_ms)), stale = L.processes.some(p => p.stale);
@@ -487,7 +499,7 @@ function onLive(L) {
     if (cycleWasRunning && !c.running) { cycleWasRunning = false; say("Decision", String(c.status).toUpperCase() + (c.gate_reason && c.gate_reason !== c.status ? " (" + c.gate_reason + ")" : ""), c.status === "error" ? "bad" : "", c.finished_ms); loadSnap(); }
     if (!c.running) lastCycle = c;
     const open = t && t.session === "OPEN", due = c.started_ms + L.cycle_every_s * 1000, left = Math.round((due - L.now_ms) / 1000);
-    $("nextText").textContent = c.running ? "deciding now…" : !t ? "gateway not reachable" : !open ? "session " + t.session + ": agents wait for the market" : left > 0 ? "watching every 1-minute bar: a signal is acted on at once · routine check in " + Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0") : "watching every 1-minute bar · routine check due";
+    $("nextText").textContent = c.running ? "deciding now…" : !t ? "gateway not reachable" : !open ? sessionText(t.session) + ": the agents wait for the market" : left > 0 ? "watching every 1-minute bar: a signal is acted on at once · routine check in " + Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0") : "watching every 1-minute bar · routine check due";
     $("nextBar").style.width = (c.running ? 100 : open ? Math.max(0, Math.min(100, 100 - left / L.cycle_every_s * 100)) : 0) + "%";
   } else $("nextText").textContent = "no decision cycle yet";
   setBadge();

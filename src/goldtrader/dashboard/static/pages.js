@@ -53,10 +53,10 @@ function bars(rows, note) {
 /* ---------- charts (TradingView Lightweight Charts, stored in this project) ---------- */
 const charts = new Set();
 function chartColors() {
-  return {layout: {background: {type: "solid", color: "transparent"}, textColor: css("--dim"), attributionLogo: false, fontFamily: css("--sans"), fontSize: 11},
+  return {layout: {background: {type: "solid", color: "transparent"}, textColor: css("--dim"), attributionLogo: false, fontFamily: css("--sans"), fontSize: 12},
     grid: {vertLines: {color: css("--grid")}, horzLines: {color: css("--grid")}},
-    rightPriceScale: {borderColor: css("--line")}, timeScale: {borderColor: css("--line"), timeVisible: true, secondsVisible: false},
-    crosshair: {mode: 0, vertLine: {color: css("--faint"), labelBackgroundColor: css("--line2"), style: 3}, horzLine: {color: css("--faint"), labelBackgroundColor: css("--line2"), style: 3}}};
+    rightPriceScale: {borderColor: css("--line"), scaleMargins: {top: 0.1, bottom: 0.1}}, timeScale: {borderColor: css("--line"), timeVisible: true, secondsVisible: false},
+    crosshair: {mode: 0, vertLine: {color: css("--faint"), width: 1, labelBackgroundColor: css("--line2"), style: 2}, horzLine: {color: css("--faint"), width: 1, labelBackgroundColor: css("--line2"), style: 2}}};
 }
 function makeChart(host, extra) {
   if (!window.LightweightCharts) { host.appendChild(el("div", "empty", "The chart library did not load.")); return null; }
@@ -64,7 +64,15 @@ function makeChart(host, extra) {
   charts.add(ch); return ch;
 }
 function dropChart(ch) { if (ch) { charts.delete(ch); ch.remove(); } }
-function rethemeCharts() { for (const ch of charts) ch.applyOptions(chartColors()); }
+function rethemeCharts() {
+  for (const ch of charts) ch.applyOptions(chartColors());
+  // the live chart's candles and watermark carry theme colours of their own
+  if (typeof LV !== "undefined" && LV.series) {
+    const u = css("--up"), d = css("--down");
+    LV.series.applyOptions({upColor: u, downColor: d, borderUpColor: u, borderDownColor: d, wickUpColor: u, wickDownColor: d});
+    if (LV.wm) LV.wm.applyOptions({lines: [{text: "XAUUSD, " + (minutes < 60 ? minutes + "m" : minutes / 60 + "h"), color: css("--watermark"), fontSize: 56, fontStyle: "600"}]});
+  }
+}
 
 /* ====================================================================== Trades page */
 const TR = {period: "all", data: null, sort: ["exit_ms", -1], filter: {side: "", result: "", exit: ""}, page: 0, chart: null, built: false};
@@ -140,9 +148,9 @@ function drawTrades() {
     if (ch) {
       const seen = new Set(), pts = [], dd = [];
       for (const [ms, cum, down] of s.curve) { let t = Math.floor(ms / 1000) + TZ_S; while (seen.has(t)) t++; seen.add(t); pts.push({time: t, value: cum}); dd.push({time: t, value: down}); }
-      const area = ch.addSeries(LightweightCharts.AreaSeries, {lineColor: css("--gold"), topColor: "rgba(242,193,78,.32)", bottomColor: "rgba(242,193,78,0)", lineWidth: 2, priceFormat: {type: "price", precision: 2, minMove: 0.01}});
+      const area = ch.addSeries(LightweightCharts.AreaSeries, {lineColor: css("--ai"), topColor: "rgba(0,0,0,0)", bottomColor: "rgba(0,0,0,0)", lineWidth: 2, priceFormat: {type: "price", precision: 2, minMove: 0.01}});
       area.setData(pts);
-      const h = ch.addSeries(LightweightCharts.HistogramSeries, {color: "rgba(246,70,93,.45)", priceScaleId: "dd", priceFormat: {type: "price", precision: 2, minMove: 0.01}, lastValueVisible: false, priceLineVisible: false});
+      const h = ch.addSeries(LightweightCharts.HistogramSeries, {color: css("--down-soft"), priceScaleId: "dd", priceFormat: {type: "price", precision: 2, minMove: 0.01}, lastValueVisible: false, priceLineVisible: false});
       h.setData(dd); ch.priceScale("dd").applyOptions({scaleMargins: {top: 0.75, bottom: 0}, visible: false});
       ch.timeScale().fitContent();
     }
@@ -487,7 +495,7 @@ async function loadRisk() {
 }
 
 /* ====================================================================== Overview: live chart and summary */
-const LV = {ch: null, series: null, marks: null, lines: [], key: "", tf: null};
+const LV = {ch: null, series: null, marks: null, lines: [], levels: [], key: "", tf: null};
 drawChart = function () {   // replaces the hand-drawn canvas chart of legacy.js
   const host = $("liveChart");
   if (!host || !host.clientWidth || !window.LightweightCharts || !candles.length) return;
@@ -497,58 +505,51 @@ drawChart = function () {   // replaces the hand-drawn canvas chart of legacy.js
     // which left the left third empty. With both edges fixed it cannot show space before the
     // first candle or after the last: it widens the bars to fill the box instead.
     LV.ch.applyOptions({timeScale: {fixLeftEdge: true, fixRightEdge: true}});
-    LV.series = LV.ch.addSeries(LightweightCharts.CandlestickSeries, {upColor: css("--up"), downColor: css("--down"), borderVisible: false, wickUpColor: css("--up"), wickDownColor: css("--down"), priceLineColor: css("--gold")});
-    LV.marks = LightweightCharts.createSeriesMarkers(LV.series, []);
+    LV.series = LV.ch.addSeries(LightweightCharts.CandlestickSeries, {upColor: css("--up"), downColor: css("--down"), borderVisible: true, borderUpColor: css("--up"), borderDownColor: css("--down"), wickUpColor: css("--up"), wickDownColor: css("--down"),
+      priceLineVisible: true, lastValueVisible: true, priceLineStyle: 2, priceLineWidth: 1,
+      // keep the stop, target and entry of an open position inside the visible price range
+      autoscaleInfoProvider: base => { const r = base(); if (!r || !r.priceRange || !LV.levels.length) return r;
+        return Object.assign({}, r, {priceRange: {minValue: Math.min(r.priceRange.minValue, ...LV.levels), maxValue: Math.max(r.priceRange.maxValue, ...LV.levels)}}); }});
+    try { LV.wm = LightweightCharts.createTextWatermark(LV.ch.panes()[0], {horzAlign: "center", vertAlign: "center", lines: [{text: "XAUUSD", color: css("--watermark"), fontSize: 56, fontStyle: "600"}]}); } catch (e) { LV.wm = null; }
     LV.ch.subscribeCrosshairMove(p => {
-      const c = p && p.seriesData ? p.seriesData.get(LV.series) : null, last = candles[candles.length - 1];
+      const c = p && p.seriesData ? p.seriesData.get(LV.series) : null, last = candles[candles.length - 1]; LV.hover = !!c;
       $("ohlc").textContent = c ? "O " + f2(c.open) + "  H " + f2(c.high) + "  L " + f2(c.low) + "  C " + f2(c.close) : "O " + f2(last[1]) + "  H " + f2(last[2]) + "  L " + f2(last[3]) + "  C " + f2(last[4]);
     });
   }
   const span = minutes * 60, bar = c => ({time: c[0] + TZ_S, open: c[1], high: c[2], low: c[3], close: c[4]});
   const key = minutes + ":" + candles[0][0] + ":" + candles.length;
-  if (key !== LV.key) { LV.series.setData(candles.map(bar)); if (LV.tf !== minutes) { LV.ch.timeScale().setVisibleLogicalRange({from: Math.max(0, candles.length - 240), to: candles.length}); LV.tf = minutes; } LV.key = key; }
+  if (key !== LV.key) { LV.series.setData(candles.map(bar)); if (LV.tf !== minutes) { LV.ch.timeScale().setVisibleLogicalRange({from: Math.max(0, candles.length - 120), to: candles.length}); LV.tf = minutes;
+    if (LV.wm) LV.wm.applyOptions({lines: [{text: "XAUUSD, " + (minutes < 60 ? minutes + "m" : minutes / 60 + "h"), color: css("--watermark"), fontSize: 56, fontStyle: "600"}]}); } LV.key = key; }
   const last = bar(candles[candles.length - 1]), bid = snap && snap.gateway ? snap.gateway.bid : null;
   if (bid != null && Date.now() / 1000 - candles[candles.length - 1][0] < span * 2) { last.close = bid; last.high = Math.max(last.high, bid); last.low = Math.min(last.low, bid); }
   LV.series.update(last);
+  if (!LV.hover) $("ohlc").textContent = "O " + f2(last.open) + "  H " + f2(last.high) + "  L " + f2(last.low) + "  C " + f2(last.close);
+  LV.levels = (snap ? snap.positions : []).flatMap(p => [p.price_open, p.sl, p.tp]).filter(x => x);
   for (const l of LV.lines) LV.series.removePriceLine(l);
   LV.lines = [];
   for (const p of (snap ? snap.positions : [])) {
     for (const [price, title, col] of [[p.price_open, "entry", css("--info")], [p.sl, "stop", css("--down")], [p.tp, "target", css("--up")]]) {
-      if (price) LV.lines.push(LV.series.createPriceLine({price, color: col, lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title}));
+      if (price) LV.lines.push(LV.series.createPriceLine({price, color: col, lineWidth: 2, lineStyle: 2, axisLabelVisible: true, title}));
     }
   }
-  const t0 = candles[0][0] * 1000, t1 = candles[candles.length - 1][0] * 1000 + span * 1000, marks = [];
-  const snapT = ms => { const s = Math.floor(ms / 1000); return s - s % span + TZ_S; };
-  for (const t of (snap ? snap.trades.recent : [])) {
-    const long = t.side === "long";
-    if (t.entry_ms >= t0 && t.entry_ms <= t1) marks.push({time: snapT(t.entry_ms), position: long ? "belowBar" : "aboveBar", shape: long ? "arrowUp" : "arrowDown", color: css("--info"), text: long ? "buy" : "sell"});
-    if (t.exit_ms >= t0 && t.exit_ms <= t1) marks.push({time: snapT(t.exit_ms), position: long ? "aboveBar" : "belowBar", shape: long ? "arrowDown" : "arrowUp", color: t.net_pnl > 0 ? css("--up") : css("--down"), text: signed(t.net_pnl)});
-  }
-  marks.sort((a, b) => a.time - b.time); LV.marks.setMarkers(marks);
 };
 const DECISION = {sent: "It opened a trade", wait: "It is waiting: the rule gave no signal, or the AI said wait", gated: "A signal was stopped by a code check", blocked: "Entries are blocked right now", flat: "The AI was unavailable, so nothing was proposed", gateway_unavailable: "The gateway could not be reached", error: "The decision cycle failed", running: "A decision is being made"};
 const DECISION_SHORT = {sent: "Entered", wait: "Waiting", gated: "Stopped by a check", blocked: "Entries blocked", flat: "AI unavailable", gateway_unavailable: "Gateway down", error: "Cycle failed", running: "Thinking…"};
-function stat(box, k, v, cls, sub, tip) {
-  const c = el("div", "stat"); c.appendChild(el("div", "k", k)); const vv = el("div", "v " + (cls || ""), v); vv.title = v; c.appendChild(vv);
-  const ss = el("div", "s", sub || ""); ss.title = tip || sub || ""; c.appendChild(ss); box.appendChild(c);
+function aiSentence(c) {
+  if (!c) return "No decision has been made yet.";
+  // "flat" has two causes; say which. The usual one is the daily AI budget, which is not a fault.
+  if (c.status === "flat" && /budget/.test(c.gate_reason || "")) return "Today's AI budget is used up, so the AI is asked again after midnight UTC. An open position keeps its stop and target.";
+  const why = c.gate_reason && (c.status === "gated" || c.status === "flat") ? ": " + (REFUSED[c.gate_reason] || c.gate_reason.replace(/_/g, " ")).toLowerCase() : "";
+  return (DECISION[c.status] || c.status) + why + ".";
 }
 function drawOverview() {
-  const root = $("overviewNew"); if (!root || !snap) return;
-  let k = $("ovCards"); if (!k) { k = el("div", "statbar"); k.id = "ovCards"; root.appendChild(k); }
-  clear(k);
-  const g = snap.gateway, p = snap.positions[0], c = snap.cycles[0], ev = snap.calendar.find(e => e.impact === "high") || snap.calendar[0], all = snap.trades.all, today = snap.trades.today;
-  stat(k, "Equity", g && g.equity != null ? f2(g.equity) : "–", "", g ? "balance " + f2(g.balance) + " USD" : "gateway not reachable");
-  stat(k, "Day P&L", g ? signed(g.day_pnl) : "–", g ? tone(g.day_pnl) : "", today.n + (today.n === 1 ? " trade" : " trades") + " closed today, " + signed(today.net_pnl) + " USD");
-  if (p) { const long = p.side === "long" || p.side === "buy", px = g ? (long ? g.bid : g.ask) : null;
-    stat(k, "Open position", (long ? "Long " : "Short ") + p.volume + " @ " + f2(p.price_open), tone(p.profit), (p.profit != null ? signed(p.profit) + " USD now" : "") + (px != null && p.sl ? " · stop " + f2(Math.abs(px - p.sl)) + " away" : ""));
-  } else stat(k, "Open position", "Flat", "", g && g.entries_allowed ? "waiting for a signal" : "new entries are blocked");
-  // "flat" has two causes; say which. The usual one is the daily AI budget, which is not a fault.
-  const spent = c && c.status === "flat" && /budget/.test(c.gate_reason || "");
-  const why = !c ? "" : spent ? "Today's AI budget is used up (" + c.gate_reason + "). The AI decides again after midnight UTC. The open position keeps its stop and target."
-    : (DECISION[c.status] || c.status) + (c.gate_reason && (c.status === "gated" || c.status === "flat") ? " (" + (REFUSED[c.gate_reason] || c.gate_reason) + ")" : "");
-  stat(k, "AI decision", !c ? "–" : spent ? "AI budget used up" : (DECISION_SHORT[c.status] || c.status), "ai", c ? hm(c.started_ms) + " · " + why : "no decision yet", why);
-  stat(k, "Track record", all.n ? (all.hit_rate != null ? Math.round(all.hit_rate * 100) + "% wins" : all.n + " trades") : "–", all.n ? tone(all.net_pnl) : "", all.n ? all.n + " trades · net " + signed(all.net_pnl) + " USD" : "no closed trades yet");
-  stat(k, "Next event", ev ? dateHm(ev.time_ms) : "none", ev && ev.impact === "high" ? "gold" : "", ev ? ev.title : "", ev ? ev.title + (ev.impact === "high" ? " (high impact: entries pause around it)" : "") : "");
+  if (!snap || !$("aiSays")) return;
+  const c = snap.cycles[0];
+  $("aiSays").textContent = aiSentence(c);
+  $("aiSays").title = c ? (DECISION_SHORT[c.status] || c.status) : "";
+  const w = $("aiWhen"); clear(w);
+  if (c) w.appendChild(el("span", "num", hm(c.started_ms) + ", " + ago(c.started_ms, snap.now_ms)));
+  const a = el("a", "textlink", "Open the AI log"); a.href = "#agents"; w.appendChild(a);
 }
 const _legacyRender = render;
 render = function () { _legacyRender(); if (GT.page === "overview") { drawOverview(); drawControls(); } };
@@ -687,18 +688,29 @@ document.getElementById("themeBtn").addEventListener("click", () => setTimeout(r
 // the system light/dark setting can change while the page is open; charts read colours only when told
 if (window.matchMedia) matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { rethemeCharts(); redrawDiagrams(); });
 document.getElementById("themeBtn").addEventListener("click", () => setTimeout(redrawDiagrams, 0));
-/* ---------- Overview tabs: AI feed, closed trades, events, news ---------- */
-for (const b of document.querySelectorAll(".tabs [data-tab]")) b.addEventListener("click", () => {
-  for (const x of document.querySelectorAll(".tabs [data-tab]")) { x.classList.toggle("on", x === b); x.setAttribute("aria-selected", x === b ? "true" : "false"); }
+/* ---------- Activity log tabs (AI agents page): AI log, economic events, news ---------- */
+const actTabs = [...document.querySelectorAll(".tabs [data-tab]")];
+function pickTab(b, focus) {
+  for (const x of actTabs) { const on = x === b; x.classList.toggle("on", on); x.setAttribute("aria-selected", on ? "true" : "false"); x.tabIndex = on ? 0 : -1; }
   for (const pnl of document.querySelectorAll(".tab-body [data-panel]")) pnl.hidden = pnl.dataset.panel !== b.dataset.tab;
-  $("tradeSum").hidden = b.dataset.tab !== "trades";
-});
-$("tradeSum").hidden = true;
+  if (focus) b.focus();
+  try { localStorage.setItem("gt-activity-tab", b.dataset.tab); } catch (e) { /* private mode */ }
+}
+for (const b of actTabs) {
+  b.addEventListener("click", () => pickTab(b, false));
+  b.addEventListener("keydown", e => {
+    const i = actTabs.indexOf(b), n = actTabs.length;
+    const j = e.key === "ArrowRight" ? (i + 1) % n : e.key === "ArrowLeft" ? (i - 1 + n) % n : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : -1;
+    if (j >= 0) { e.preventDefault(); pickTab(actTabs[j], true); }
+  });
+}
+try { const t = localStorage.getItem("gt-activity-tab"), b = actTabs.find(x => x.dataset.tab === t); if (b) pickTab(b, false); } catch (e) { /* ignore */ }
 
 /* ---------- explanations: off by default; every card with a note gets an (i) that shows it ---------- */
 function setExplain(on) {
   document.body.classList.toggle("explain", on);
   const b = $("explainBtn"); b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false");
+  b.firstChild.textContent = on ? "Hide explanations " : "Show explanations ";
   try { localStorage.setItem("gt-explain", on ? "1" : "0"); } catch (e) { /* private mode */ }
 }
 function infoIcons() {
