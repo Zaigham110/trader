@@ -142,6 +142,25 @@ class LabConfig(Frozen):
     ideas_per_session: int = Field(default=24, ge=1, le=200)
     at_utc: str = "22:10"  # inside the daily market break
     workers: int = Field(default=3, ge=1, le=8)
+    # D-097: notebook rules that also trade the demo account, next to the main strategy, by code
+    # only. A demo account only; each needs a matching `owner.risk.trail_by_bundle` entry.
+    live_ideas: tuple[int, ...] = ()
+
+
+class HeadTraderConfig(Frozen):
+    """The Head trader (D-098): an agent that looks at the market with tools and decides entries,
+    exits and stop moves itself, instead of answering a signal that code computed. When it is on,
+    the signal cycle (code signal, Strategy agent, Risk advisor) does not run. Demo accounts only;
+    every order still passes the same gates and the gateway's risk engine."""
+
+    enabled: bool = False
+    tier: str = "standard"
+    check_minutes: int = Field(default=30, ge=5, le=240)  # when a run failed to say
+    min_gap_s: int = Field(default=120, ge=30, le=3600)  # never woken more often than this
+    max_runs_per_day: int = Field(default=60, ge=1, le=500)
+    max_cost_usd: float = Field(default=0.25, ge=0.01, le=5.0)  # one run
+    timeout_s: int = Field(default=120, ge=20, le=600)
+    max_alarms: int = Field(default=8, ge=1, le=50)
 
 
 class ChatConfig(Frozen):
@@ -174,6 +193,9 @@ class RiskLimits(Frozen):
     # stop follows the best price at `trail_distance_r` of it. 0 distance = off.
     trail_after_r: float = Field(default=2.0, ge=0.0, le=20.0)
     trail_distance_r: float = Field(default=0.0, ge=0.0, le=5.0)
+    # D-097: the same two numbers for the positions of one bundle (a lab rule trading the demo
+    # account as `lab_<id>`), as [trail_after_r, trail_distance_r]; [0, 0] = no trailing for it.
+    trail_by_bundle: dict[str, tuple[float, float]] = Field(default_factory=dict)
     consecutive_loss_pause: int = 3
     cooldown_min: int = 60
     min_margin_level_pct: float = 300.0
@@ -254,6 +276,7 @@ class Config(Frozen):
     data: DataConfig = DataConfig()
     strategies: tuple[StrategyConfig, ...] = ()
     llm: LLMConfig = LLMConfig()
+    head_trader: HeadTraderConfig = HeadTraderConfig()
     feeds: FeedsConfig = FeedsConfig()
     chat: ChatConfig = ChatConfig()
     lab: LabConfig = LabConfig()

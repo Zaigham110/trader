@@ -56,9 +56,12 @@ def build_lab(hist_db: str, live_db: str, config_path: str) -> lab.Lab:
     from goldtrader.config import load_config
     from goldtrader.db import Repo, connect
 
+    from goldtrader.research import macro
+
     cfg = load_config(config_path)
     hconn = connect(hist_db)
     frame = load_frame(hconn, cfg)
+    macro.SOURCE = hist_db  # where the trained score finds its outside data (D-094)
     lconn = connect(live_db)
     spec = Repo(lconn).latest_spec(cfg.account.symbol) or _default_spec(cfg.account.symbol)
     t0, t1 = int(frame["time"].iloc[0]), int(frame["time"].iloc[-1])
@@ -105,6 +108,10 @@ def market_profile(L: lab.Lab) -> dict[str, Any]:
 def random_rule(rng: random.Random, stop_max: float) -> dict[str, Any]:
     etype = rng.choice(list(rules.ENTRIES))
     entry: dict[str, Any] = {"type": etype}
+    if etype == "candle":
+        entry["pattern"] = rng.choice(rules.ENTRY_CHOICES["candle"]["pattern"])
+        entry["minutes"] = rng.choice(rules.BAR_SIZES)
+        entry["swing"] = rng.choice([0, 10, 20])
     if etype in ("trend_bars", "breakout", "pullback", "fade"):
         entry["minutes"] = rng.choice(
             [m for m in rules.BAR_SIZES if m <= (60 if etype == "pullback" else 120)]
@@ -136,6 +143,8 @@ def random_rule(rng: random.Random, stop_max: float) -> dict[str, Any]:
             {"type": "hours", "from": 7, "to": 17},
             {"type": "vol", "min_pctile": 0.3, "max_pctile": 1.0},
             {"type": "range_pos", "lookback_minutes": 240, "max": 0.8},
+            # no `model` filter here: on 821 days the trained score is at chance (D-094)
+            {"type": "volume", "minutes": entry.get("minutes", 15), "bars": 10, "min_ratio": 1.0},
         ]))  # fmt: skip
     return {"entry": entry, "filters": filters, "exit": ex}
 
@@ -239,6 +248,10 @@ def to_paper(conn: sqlite3.Connection, idea: dict[str, Any], now_ms: int) -> str
     """Send a rule that passed gate 4 to paper trading (simulated only), a few at a time."""
     if idea["spec"]["exit"].get("on_opposite"):
         return None  # the paper ledger cannot close or reverse on an opposite signal
+    if any(f["type"] == "htf_trend" and f["minutes"] > 480 for f in idea["spec"]["filters"]):
+        return None  # the paper ledger's frame is too short for a daily trend (D-096)
+    if any(f["type"] == "model" for f in idea["spec"]["filters"]):
+        return None  # the paper ledger has no trained score yet (D-093): the owner is told instead
     n = conn.execute(
         "SELECT COUNT(*) FROM paper_candidates WHERE active=1 AND kind='lab'"
     ).fetchone()[0]
@@ -275,6 +288,9 @@ def run_session(
     cost = 0.0
     proposed: list[int] = []
     agent: dict[str, Any] = {"on": propose_fn is not None, "ideas": 0, "lessons": 0, "refused": 0}
+    again = lab.requeue_for_window(conn, L.cuts)
+    if again:
+        log(f"the discovery window is longer now: {again} earlier rule(s) will be tested again")
 
     # 1. the agent: lessons for what was tested last time, then new rules
     if propose_fn is not None:
@@ -378,10 +394,19 @@ def run_session(
                     (now_ms(), "info", "lab_candidate",
                      f"Research lab: a rule passed four gates and is now on paper as {bid}: {row[3]}"),
                 )  # fmt: skip
+            elif any(f["type"] == "model" for f in json.loads(row[2])["filters"]):
+                conn.execute(
+                    "INSERT INTO alerts(created_ms, severity, kind, message, details_json) VALUES (?,?,?,?,'{}')",
+                    (now_ms(), "info", "lab_candidate",
+                     "Research lab: a rule using the trained score passed four gates. It is not on "
+                     f"paper: paper trading cannot compute the score yet. Rule: {row[3]}"),
+                )  # fmt: skip
 
     summary = {"proposed": len(proposed), "tested": len(todo), "passed_gate2": len(survivors),
                "full_gates_run": len(jobs), "passed_gate4": passed4, "funnel": funnel(conn),
                "still_waiting_for_full_gates": max(0, len(ranked) - len(jobs))}  # fmt: skip
+    summary["retested_on_longer_history"] = again
+    summary["discovery_days"] = round((L.cuts[3] - L.cuts[0]) / 86400, 1)
     summary["agent"] = agent
     conn.execute(
         "UPDATE research_runs SET finished_ms=?, status='done', proposed=?, tested=?, passed_gate2=?, "

@@ -176,6 +176,59 @@ def import_ticks(
     typer.echo(f"{len(ticks)} ticks -> {len(df)} bars -> {p}  snapshot_id={snapshot_id(df)}")
 
 
+@app.command("import-history")
+def import_history(
+    paths: list[Path] = typer.Argument(
+        None, help="Tick files (.zip, .csv, .csv.gz) or folders. Default: data/exness_ticks"
+    ),
+    config: Path = typer.Option(Path("config/demo.yaml")),
+    db: Path = typer.Option(Path("state/demo.sqlite")),
+    history: Path = typer.Option(Path("state/research_history.sqlite")),
+    force: bool = typer.Option(False, help="Add a file even if a check refuses it"),
+) -> None:
+    """Add older price history for the research lab (D-091) from Exness tick-history files.
+    Writes 1-minute bars to the lab's own history database only; the trading database is not
+    touched and stored bars are never replaced. A file whose prices do not match stored bars of
+    the same minutes is refused."""
+    from goldtrader.research import history as hist_mod
+    from goldtrader.research import lab, runner
+
+    cfg = _load(config)
+    files = hist_mod.find_files(list(paths or [Path("data/exness_ticks")]))
+    if not files:
+        typer.echo("no tick files found (put the downloaded .zip files in data/exness_ticks)")
+        raise typer.Exit(code=1)
+    hist = connect(history)
+    migrate(hist)
+    if db.exists():
+        runner.sync_bars(hist, str(db))  # so a file can be compared with what the terminal gave
+    res = hist_mod.import_all(hist, cfg.account.symbol, files, force=force, log=typer.echo)
+    cov = hist_mod.coverage(hist, cfg.account.symbol)
+    hist.close()
+    typer.echo(
+        f"history now: {cov.get('from')} to {cov.get('to')} ({cov.get('days')} days, "
+        f"{cov.get('bars')} bars; {cov.get('sources')})"
+    )
+    for h in cov.get("holes", []):
+        typer.echo(f"  hole: no bars from {h['from']} to {h['to']} ({h['days']} days)")
+    if cov.get("bars"):
+        first = int(datetime.strptime(cov["from"], "%Y-%m-%d").replace(tzinfo=UTC).timestamp())
+        start = lab.discovery_start(first)
+        typer.echo(
+            f"the lab will search from {datetime.fromtimestamp(start, UTC):%Y-%m-%d} to "
+            f"{datetime.fromtimestamp(lab.DISCOVERY_TO_S, UTC):%Y-%m-%d} "
+            f"({(lab.DISCOVERY_TO_S - start) / 86400:.0f} days)"
+            + (
+                f"; bars before that ({(start - first) / 86400:.0f} days) are kept unseen as the "
+                "blind test"
+                if start < lab.DISCOVERY_FROM_S
+                else ""
+            )
+        )
+    if any(r.get("refused") for r in res):
+        raise typer.Exit(code=1)
+
+
 def _prepare(data: Path):
     df = load_bars(data)
     return add_features(df), snapshot_id(df)
@@ -1846,6 +1899,93 @@ def spec_dump(
         if crit:
             typer.echo(f"CRITICAL SPEC CHANGE: {crit}", err=True)
             raise typer.Exit(code=3)
+
+
+@app.command("import-macro")
+def import_macro(
+    paths: list[Path] = typer.Argument(
+        None,
+        help="Files or folders. Default: data/exness_ticks_eurusd, data/treasury_yields, "
+        "data/cot_history",
+    ),
+    history: Path = typer.Option(Path("state/research_history.sqlite")),
+) -> None:
+    """Add outside data for the lab's trained score (D-094): Exness EURUSD tick files, US Treasury
+    real-yield CSVs and CFTC yearly positioning files. Writes to the lab's history database only;
+    stored values are never replaced."""
+    from goldtrader.research import macro as macro_mod
+
+    roots = list(
+        paths
+        or [
+            Path("data/exness_ticks_eurusd"),
+            Path("data/treasury_yields"),
+            Path("data/cot_history"),
+        ]
+    )
+    files: list[Path] = []
+    for r in roots:
+        files += sorted(p for p in r.iterdir() if p.is_file()) if r.is_dir() else [r]
+    if not files:
+        typer.echo("no files found")
+        raise typer.Exit(code=1)
+    hist = connect(history)
+    refused = 0
+    for f in files:
+        r = macro_mod.import_path(hist, f)
+        if r.get("refused"):
+            refused += 1
+            typer.echo(f"{f.name}: REFUSED: {r['refused']}")
+        else:
+            typer.echo(f"{f.name}: {r['series']}: {r['rows']} values, {r['added']} new")
+
+    def day(s: int) -> str:
+        return datetime.fromtimestamp(s, UTC).strftime("%Y-%m-%d")
+
+    for name, c in sorted(macro_mod.coverage(hist).items()):
+        typer.echo(f"{name}: {c['values']} values, known from {day(c['from'])} to {day(c['to'])}")
+    if refused:
+        raise typer.Exit(code=1)
+
+
+@app.command("lab-model")
+def lab_model(
+    config: Path = typer.Option(Path("config/demo.yaml")),
+    db: Path = typer.Option(Path("state/demo.sqlite")),
+    history: Path = typer.Option(Path("state/research_history.sqlite")),
+    macro: bool = typer.Option(
+        False, help="Also give the model the dollar, real yields and positioning (D-094)"
+    ),
+) -> None:
+    """How good is the lab's trained score (D-093)? Fits the walk-forward models on stored history
+    and prints, per period, how the scores of bars no model had seen relate to what the price did
+    in the next hour. Reads prices only and writes nothing."""
+    from goldtrader.research import model, runner
+
+    L = runner.build_lab(str(history), str(db), str(config))
+    rep = model.report(L.full, L.cuts, with_macro=macro)
+
+    def day(s: int) -> str:
+        return datetime.fromtimestamp(s, UTC).strftime("%Y-%m-%d")
+
+    if rep["first_scored"] is None:
+        typer.echo("not enough history yet to fit a first model")
+        raise typer.Exit(code=1)
+    typer.echo(
+        f"{rep['bars_scored']} bars scored, the first on {day(rep['first_scored'])}; the score is "
+        f"the expected move over the next {rep['horizon_minutes']} minutes, in ATR"
+    )
+    for p in rep["periods"]:
+        if "corr" not in p:
+            typer.echo(f"{day(p['from'])} to {day(p['to'])}: too few scored bars ({p['n']})")
+            continue
+        typer.echo(
+            f"{day(p['from'])} to {day(p['to'])}: link to what happened {p['corr']:+.3f} "
+            f"(0 = none, 1 = perfect); direction right {100 * p['same_sign']:.1f}% of the time; "
+            f"move after the highest tenth of scores {p['after_top_tenth']:+.2f} ATR, after the "
+            f"lowest tenth {p['after_bottom_tenth']:+.2f}, after any bar {p['after_any_bar']:+.2f}; "
+            f"the spread costs {p['spread_atr']:.2f}"
+        )
 
 
 @app.command("lab-run")

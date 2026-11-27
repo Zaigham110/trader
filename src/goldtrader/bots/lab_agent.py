@@ -83,14 +83,18 @@ class Setting(BaseModel):
 class EntryBlock(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["trend_flip", "trend_bars", "breakout", "pullback", "fade", "session_range"]
+    type: Literal[
+        "trend_flip", "trend_bars", "breakout", "pullback", "fade", "session_range", "candle"
+    ]  # fmt: skip
     settings: list[Setting] = Field(max_length=6)
+    # candle only: which candle pattern (see the grammar); every other entry: ""
+    pattern: Literal["", "engulfing", "pin_bar", "inside_break", "three_bars", "star"]
 
 
 class FilterBlock(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["htf_trend", "hours", "vol", "side", "range_pos", "weekday"]
+    type: Literal["htf_trend", "hours", "vol", "side", "range_pos", "weekday", "model", "volume"]
     settings: list[Setting] = Field(max_length=4)
     # htf_trend: "with" or "against"; side: "long" or "short"; every other filter: ""
     choice: Literal["", "with", "against", "long", "short"]
@@ -140,6 +144,8 @@ def to_rule(idea: LabIdea) -> dict[str, Any]:
     does not know is passed through, so validation names it in its refusal."""
     entry: dict[str, Any] = {"type": idea.entry.type}
     entry.update({x.name: x.value for x in idea.entry.settings})
+    if idea.entry.type == "candle" or idea.entry.pattern:
+        entry["pattern"] = idea.entry.pattern  # on another entry type, validation refuses it
     filters = []
     for f in idea.filters:
         d: dict[str, Any] = {"type": f.type}

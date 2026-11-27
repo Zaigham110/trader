@@ -320,6 +320,7 @@ def test_agent_output_becomes_a_plain_rule():
         "entry": {
             "type": "fade",
             "settings": [{"name": "minutes", "value": 15}, {"name": "z_entry", "value": 2.5}],
+            "pattern": "",
         },
         "filters": [
             {

@@ -36,6 +36,20 @@ from goldtrader.research import rules
 # studies when the lab was built, so none of it can serve as a blind test.
 DISCOVERY_FROM_S = int(datetime(2026, 8, 6, tzinfo=UTC).timestamp())
 DISCOVERY_TO_S = int(datetime(2026, 11, 24, tzinfo=UTC).timestamp())
+# Older history imported later (D-091) had been seen by no study. Three quarters of it widen the
+# discovery window; the oldest quarter is kept out of sight as blind data for gate 5.
+OLDER_MIN_S = 30 * 86400  # less imported history than this changes nothing
+OLDER_BLIND_SHARE = 0.25
+
+
+def discovery_start(first_bar_s: int) -> int:
+    """Where the discovery window starts, given the oldest stored bar. Importing still older
+    history only moves this earlier, so data once used for discovery never turns blind."""
+    older = DISCOVERY_FROM_S - int(first_bar_s)
+    if older < OLDER_MIN_S:
+        return DISCOVERY_FROM_S
+    return int(first_bar_s) + int(older * OLDER_BLIND_SHARE)
+
 
 MIN_TRADES = 100
 MIN_PER_PERIOD = 25
@@ -108,7 +122,8 @@ class Lab:
         self.stop_max = float(cfg.owner.risk.stop_atr_max)
         self.full = frame
         t = frame["time"]
-        self.discovery = (t >= DISCOVERY_FROM_S) & (t < DISCOVERY_TO_S)
+        start = discovery_start(int(t.iloc[0])) if len(t) else DISCOVERY_FROM_S
+        self.discovery = (t >= start) & (t < DISCOVERY_TO_S)
         d = t[self.discovery]
         if len(d) < 3000:
             raise ValueError("not enough stored history inside the discovery window")
@@ -211,6 +226,7 @@ class Lab:
         strat, opts = rules.compile_rule(spec)
         df = rules.prepare(self.full, spec)
         out: dict[str, Any] = {"gate": 0, "failed_at": None, "status": "failed"}
+        out["window"] = [self.cuts[0], self.cuts[3]]
 
         def fail(name: str, why: str) -> dict:
             out["failed_at"], out["why"] = name, why
@@ -398,6 +414,28 @@ def record(conn: sqlite3.Connection, idea_id: int, result: dict[str, Any], now_m
             idea_id,
         ),
     )
+
+
+def requeue_for_window(conn: sqlite3.Connection, window: list[int] | tuple[int, int]) -> int:
+    """After older history widened the discovery window, rules judged on the shorter one are
+    tested again (their lessons spoke of the old numbers and are cleared). Rules on paper stay."""
+    n = 0
+    for idea_id, js in conn.execute(
+        "SELECT id, results_json FROM research_ideas WHERE tested_ms IS NOT NULL "
+        "AND paper_bundle IS NULL"
+    ).fetchall():
+        try:
+            was = (json.loads(js) if js else {}).get("window") or [DISCOVERY_FROM_S, 0]
+        except ValueError:
+            was = [DISCOVERY_FROM_S, 0]
+        if int(was[0]) - int(window[0]) > 7 * 86400:
+            conn.execute(
+                "UPDATE research_ideas SET status='proposed', gate=0, failed_at=NULL, "
+                "results_json=NULL, lesson=NULL, tested_ms=NULL WHERE id=?",
+                (idea_id,),
+            )
+            n += 1
+    return n
 
 
 def trial_stats(conn: sqlite3.Connection) -> tuple[int, float | None]:

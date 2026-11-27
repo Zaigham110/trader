@@ -379,3 +379,18 @@ def test_an_opposite_signal_closes_every_position_it_is_against():
     res = _managed(rows, {0: +1, 1: +1, 3: -1}, max_positions=2, on_opposite="close")
     assert res.n_trades == 2 and set(res.trades.exit_reason) == {"opposite_signal"}
     assert res.trades.exit_time.nunique() == 1
+
+
+def test_a_time_limit_closes_a_trade_at_the_open_of_the_first_bar_past_it():
+    rows = [QUIET] * 8
+    plain = _managed(rows, {0: +1})
+    assert plain.trades.iloc[0].exit_reason == "end_of_data"
+    t = _managed(rows, {0: +1}, max_hold_min=3).trades.iloc[0]  # long fills at bar 1
+    assert t.exit_reason == "time" and t.exit_time - t.entry_time == 180
+    assert t.exit_price == pytest.approx(4000.0) and t.net_pnl < 0  # out at the bid: the spread
+    # a stop or a target that comes first still closes the trade
+    hit = [QUIET, QUIET, (4000, 4025, 3999, 4020)] + [QUIET] * 5
+    assert _managed(hit, {0: +1}, max_hold_min=3).trades.iloc[0].exit_reason == "target"
+    # after the time exit the rule may trade again
+    again = _managed(rows, {0: +1, 5: -1}, max_hold_min=3)
+    assert list(again.trades.side) == ["long", "short"]

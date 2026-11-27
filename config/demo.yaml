@@ -39,16 +39,36 @@ owner:
     # the stop 0.27 x that distance (1.5 of the rule's 5.5 x ATR) behind the best price.
     trail_after_r: 2.0
     trail_distance_r: 0.27
+    # D-098: the Head trader's positions are not trailed by the gateway; it moves its own stops.
+    trail_by_bundle: {head_trader: [0.0, 0.0]}
 
 # D-089: the trading agents may spend 5 USD a day (was 3, which ran out after 18-20 hours and
 # left the last hours of the day without the AI). The monthly ceiling stays at 60 USD by the
 # owner's choice: once it is reached the AI stops for the rest of the month.
+# D-100 (owner, 2026-11-28: "sab agents ka model bhi opus pe lejao"): every tier runs Opus.
+# Opus costs twice Sonnet and forty times Haiku per token, so the caps for one run are higher.
 llm:
   daily_budget_usd: 5.0
   monthly_budget_usd: 60.0
+  tiers:
+    fast: {model: claude-opus-5-5, timeout_s: 45, max_cost_usd: 0.10, effort: low}
+    standard: {model: claude-opus-5-5, timeout_s: 90, max_cost_usd: 0.25, effort: medium}
+    deep: {model: claude-opus-5-5, timeout_s: 900, max_cost_usd: 5.0, effort: high}
 
 # D-085 research lab: the research agent proposes rules and writes lessons each night.
 # Its spending has its own daily budget and never counts against the trading agents.
+# D-098 (owner, 2026-11-27): the Head trader decides entries, exits and stop moves itself, with
+# tools, its own alarms and its own notes. While it is on, the signal cycle (code signal, Strategy
+# agent, Risk advisor) does not run. Every order still passes the gates and the gateway's limits.
+head_trader:
+  enabled: true
+
 lab:
+  # D-100: the nightly session is off. 122 rules, most of them random, found nothing that held on
+  # unseen data, and every new one raises the luck bar for the rest. The lab stays as a tool:
+  # `goldctl lab-run` by hand, and the Researcher when it is built.
+  enabled: false
   use_ai: true
   daily_usd: 1.0
+  # D-097: `live_ideas: [id]` would let a notebook rule trade this account by code. None is
+  # named: rule 122 failed on the unseen 2021 to 2023 data, and the Head trader decides (D-098).

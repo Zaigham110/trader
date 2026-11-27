@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trading floor</title>
+<link rel="stylesheet" href="/floor.css">
+</head>
+<body>
+<header class="top">
+  <div class="top-l">
+    <a class="back" href="/" title="Back to the dashboard">&larr; Dashboard</a>
+    <h1>Trading floor</h1>
+    <span class="live" id="live"><i></i><b id="live-t">connecting</b></span>
+    <span class="badge" id="instance">demo</span>
+  </div>
+  <div class="top-r">
+    <span class="mini"><span class="mini-l">AI cost today</span><b id="t-cost">&ndash;</b></span>
+    <span class="mini"><span class="mini-l">Your time</span><b id="t-clock">&ndash;</b></span>
+  </div>
+</header>
+
+<div class="scene-wrap" id="scene-wrap">
+  <div class="scene" id="scene" aria-label="The office">
+    <!-- the back wall -->
+    <div class="wall">
+      <div class="board ticker-board">
+        <div class="board-t">XAUUSD, live</div>
+        <div class="big" id="t-bid">&ndash;</div>
+        <div class="board-grid">
+          <span>Spread</span><b id="t-spread">&ndash;</b>
+          <span>Market</span><b id="t-session">&ndash;</b>
+          <span>Equity</span><b id="t-equity">&ndash;</b>
+          <span>Today</span><b id="t-day">&ndash;</b>
+        </div>
+      </div>
+      <div class="screen">
+        <div class="screen-top">
+          <span class="screen-t">The wall screen</span>
+          <div class="tf" id="tf" role="group" aria-label="Candle size">
+            <button data-m="1" class="on">1m</button><button data-m="5">5m</button><button data-m="15">15m</button><button data-m="60">1h</button>
+          </div>
+        </div>
+        <div class="chart" id="chart"></div>
+      </div>
+      <div class="board score-board">
+        <div class="board-t">Scoreboard <span id="score-since"></span></div>
+        <div class="score" id="score"></div>
+      </div>
+    </div>
+
+    <!-- the floor: the desks are placed by floor.js -->
+    <div class="ground" id="ground">
+      <div class="rug"></div>
+      <div class="meeting" id="meeting">
+        <div class="mt-table"></div>
+        <i class="mt-chair c1"></i><i class="mt-chair c2"></i><i class="mt-chair c3"></i><i class="mt-chair c4"></i>
+        <span class="mt-label">Meeting table<small>floor meetings start when the Coach is hired</small></span>
+      </div>
+      <div class="door" id="door"><div class="door-leaf"></div><span>Broker</span></div>
+      <div class="shelf" id="shelf"><i></i><i></i><i></i><span>Notebook</span></div>
+      <div class="plant p1"><i></i></div><div class="plant p2"><i></i></div>
+    </div>
+  </div>
+</div>
+
+<main class="floor">
+  <section class="col">
+    <article class="panel mind" id="head">
+      <div class="panel-head"><h2>The Head trader's mind</h2><span class="count" id="h-when"></span></div>
+      <p class="state" id="h-state">Waiting for the first report</p>
+      <div class="now" id="h-now" hidden><span class="dots"><i></i><i></i><i></i></span><span id="h-now-t"></span></div>
+      <div class="bubble" id="h-bubble" hidden>
+        <div class="bubble-top"><span class="pill" id="h-action"></span><span class="conf" id="h-conf"></span></div>
+        <p class="thesis" id="h-thesis"></p>
+        <p class="inval" id="h-inval"></p>
+        <p class="outcome" id="h-outcome"></p>
+      </div>
+      <dl class="chips" id="h-record"></dl>
+    </article>
+    <article class="panel who" id="who">
+      <div class="panel-head"><h2 id="who-name">Click anyone in the office</h2><span class="count" id="who-when"></span></div>
+      <p class="who-role" id="who-role">Each desk is one member of the team. Click a desk to see what they do and what they did last.</p>
+      <p class="who-last" id="who-last"></p>
+    </article>
+  </section>
+
+  <section class="col">
+    <div class="panel">
+      <div class="panel-head"><h2>Its alarms</h2><span class="count" id="alarm-n"></span></div>
+      <div class="alarms" id="alarms"></div>
+    </div>
+    <div class="panel">
+      <div class="panel-head">
+        <h2>Its notebook</h2>
+        <div class="tf" id="note-tabs" role="group" aria-label="Kind of note">
+          <button data-k="all" class="on">All</button><button data-k="plan">Plans</button><button data-k="lesson">Lessons</button><button data-k="skill">Skills</button>
+        </div>
+      </div>
+      <div class="notes" id="notes"></div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Last closed trades</h2></div>
+      <div class="trades" id="trades"></div>
+    </div>
+  </section>
+
+  <aside class="col">
+    <div class="panel log-panel">
+      <div class="panel-head"><h2>Floor log</h2><span class="count" id="log-n"></span></div>
+      <ol class="feed" id="feed" aria-live="polite"></ol>
+      <p class="empty" id="feed-empty">Nothing yet. Each thing the Head trader does appears here as it happens.</p>
+    </div>
+  </aside>
+</main>
+
+<script src="/vendor/lightweight-charts.js"></script>
+<script src="/floor.js"></script>
+</body>
+</html>

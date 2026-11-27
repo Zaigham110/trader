@@ -40,6 +40,9 @@ ASSETS: dict[str, tuple[str, str]] = {
     "/pages.js": ("pages.js", "text/javascript; charset=utf-8"),
     "/lab.js": ("lab.js", "text/javascript; charset=utf-8"),
     "/tools.js": ("tools.js", "text/javascript; charset=utf-8"),
+    "/floor": ("floor.html", "text/html; charset=utf-8"),  # D-099: the live Trading floor
+    "/floor.css": ("floor.css", "text/css; charset=utf-8"),
+    "/floor.js": ("floor.js", "text/javascript; charset=utf-8"),
     "/vendor/lightweight-charts.js": (
         "vendor/lightweight-charts.standalone.production.js",
         "text/javascript; charset=utf-8",
@@ -204,6 +207,8 @@ class DashboardServer:
                         return self._json(200, srv.snapshot())
                     if url.path == "/api/live":
                         return self._json(200, srv.live())
+                    if url.path == "/api/floor":
+                        return self._json(200, srv.floor(_int(parse_qs(url.query), "after", 0)))
                     if url.path == "/api/chat":
                         return self._json(200, srv.chat(_int(parse_qs(url.query), "after", 0)))
                     if url.path == "/api/timemachine":
@@ -456,6 +461,13 @@ class DashboardServer:
         conn = connect_readonly(self.db_path)
         try:
             return data.bars(conn, self.symbol, minutes, limit)
+        finally:
+            conn.close()
+
+    def floor(self, after: int) -> dict[str, Any]:
+        conn = connect_readonly(self.db_path)
+        try:
+            return data.floor(conn, self.gateway, self.clock_ms(), max(0, after))
         finally:
             conn.close()
 

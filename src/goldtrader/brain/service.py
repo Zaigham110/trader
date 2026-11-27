@@ -208,15 +208,44 @@ class BrainService:
                 features_fn=lambda: self.feats.features(self._last_state),
                 config_path=config_path,
             )
+        from goldtrader.brain.lab_live import LabLive
+
+        self.lab_live = LabLive(cfg, repo, gateway, self.clock_ms, self.feats.features)
+        from goldtrader.brain.head_trader import HeadTrader
+
+        self.head = HeadTrader(
+            cfg,
+            repo,
+            gateway,
+            provider,
+            self.store,
+            self.clock_ms,
+            self.feats.features,
+            news_fn=self._recent_news,
+            event_fn=self._next_event,
+        )
         self.scheduler = Scheduler(clock=lambda: self.clock_ms() / 1000.0)
         # Real time (D-072): look at every 1-minute bar as it closes and decide at once when
         # the rule gives a signal, instead of noticing one bar in five. Registered first so a
         # triggered cycle runs in the same tick.
         self._watched_bar: int | None = None
         self.scheduler.add(Job("bar_watch", self._bar_watch_job, every_seconds=2))
-        self.scheduler.add(
-            Job("cycle", self._cycle_job, every_seconds=cycle_every_s, only_when=self._gateway_open)
-        )
+        if self.head.enabled:  # D-098: the Head trader decides; the signal cycle does not run
+            self.scheduler.add(Job("head_trader", self._head_job, every_seconds=2))
+        else:
+            self.scheduler.add(
+                Job(
+                    "cycle",
+                    self._cycle_job,
+                    every_seconds=cycle_every_s,
+                    only_when=self._gateway_open,
+                )
+            )
+        self._lab_bar: int | None = None
+        if self.lab_live.rules:
+            self.scheduler.add(
+                Job("lab_live", self._lab_live_job, every_seconds=2, only_when=self._gateway_open)
+            )
         self.scheduler.add(Job("news", self._news_job, every_seconds=cfg.feeds.poll_minutes * 60))
         self.scheduler.add(
             Job(
@@ -274,6 +303,31 @@ class BrainService:
             return  # an old bar arriving late (refill after an outage) is not a signal
         if self.feats.signal() != 0:
             self.scheduler.trigger("cycle")
+
+    def _lab_live_job(self) -> None:
+        """D-097: lab rules the owner put on the demo account look at each fresh 1-minute bar.
+        A job of its own, after the cycle, so the main strategy's entry never waits for it."""
+        t = self.feats.latest_bar_time()
+        if t is None or t == self._lab_bar:
+            return
+        first, self._lab_bar = self._lab_bar is None, t
+        if first or self.clock_ms() / 1000.0 - (t + 60) > 30:
+            return
+        try:
+            for bundle, outcome in self.lab_live.on_bar(t):
+                log.info("lab rule %s signal: %s", bundle, outcome)
+        except Exception:  # noqa: BLE001 - a lab rule must never stop the brain
+            log.exception("lab rules failed")
+
+    def _head_job(self) -> None:
+        st = self.gateway.state()
+        self._last_state = st
+        # Whenever the market trades, not only when new entries are allowed: around news, the
+        # fix and the daily break it must still see its alarms and manage an open position.
+        # New entries stay blocked by the gate in those windows.
+        if st is None or st.session in ("CLOSED", "STALE"):
+            return
+        self.head.step(st)
 
     def _cycle_job(self) -> None:
         self.last_cycle = self.cycle.run_once()

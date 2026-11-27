@@ -131,6 +131,7 @@ def run_backtest(
     trail_atr: float | None = None,
     trail_after_r: float = 0.0,
     use_target: bool = True,
+    max_hold_min: float | None = None,
     max_positions: int = 1,
     stack: str = "any",
     entry_gap_min: float = 0.0,
@@ -147,6 +148,8 @@ def run_backtest(
         stop follows the best price reached at this many ATR (the ATR at entry) and only
         ever moves toward profit. A bar's own extreme moves the stop for the next bar.
       use_target: False removes the fixed target, so only the stop closes the trade.
+      max_hold_min: a trade still open this many minutes after its entry is closed at the
+        open of the first bar at or past that moment (exit reason ``time``).
 
     More than one position (research option, off by default):
       max_positions: how many positions may be open at once. Each one is sized, stopped and
@@ -366,6 +369,9 @@ def run_backtest(
             ):
                 px = cost.exit_price(pos.side, bo[i], ao[i], spec)
                 close_position(i, pos, px, "session_flatten")
+            elif max_hold_min is not None and t[i] - pos.entry_time >= max_hold_min * 60:
+                px = cost.exit_price(pos.side, bo[i], ao[i], spec)
+                close_position(i, pos, px, "time")
             else:
                 if pos.side == "long":
                     hit_sl = bl[i] <= pos.sl

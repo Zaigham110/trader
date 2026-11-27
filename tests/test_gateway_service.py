@@ -470,3 +470,32 @@ def test_owner_is_told_once_when_the_broker_link_is_down_and_when_it_returns():
         assert len(svc.journal.alerts("broker_link_restored")) == 1
     finally:
         svc.stop()
+
+
+def test_a_bundle_can_have_its_own_trailing_distance_or_none():
+    over = {"trail_after_r": 2.0, "trail_distance_r": 0.25, "trail_by_bundle": {"b1": [3.0, 1.0]}}
+    svc, client, clock, _ = _service(over)
+    try:
+        pos, d = _open(svc, client, clock, "long", k_target=20.0)
+        entry, sl0 = pos.price_open, pos.sl
+
+        def at(bid):
+            _tick(client, clock, round(bid, 2), round(bid + 0.2, 2))
+            svc.step()
+            return client.positions_get()[0].sl
+
+        assert at(entry + 2.5 * d) == sl0  # the account-wide setting would have moved it here
+        top = round(entry + 3.5 * d, 2)
+        assert at(top) == round(top - 1.0 * d, 2)
+    finally:
+        svc.stop()
+    svc, client, clock, _ = _service({**over, "trail_by_bundle": {"b1": [0.0, 0.0]}})
+    try:
+        pos, d = _open(svc, client, clock, "long", k_target=20.0)
+        _tick(
+            client, clock, round(pos.price_open + 5 * d, 2), round(pos.price_open + 5 * d + 0.2, 2)
+        )
+        svc.step()
+        assert client.positions_get()[0].sl == pos.sl and svc.counters.stop_trails == 0
+    finally:
+        svc.stop()

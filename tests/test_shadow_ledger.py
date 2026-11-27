@@ -495,3 +495,34 @@ def _type_checking_only(tree: ast.Module, node: ast.AST) -> bool:
         ):
             return True
     return False
+
+
+def test_a_lab_rule_with_a_time_exit_matches_the_backtester(synthetic):
+    from goldtrader.research import rules
+    from goldtrader.shadow.ledger import LAB_KIND
+
+    df, cfg, _bt = synthetic
+    spec = rules.validate(
+        {
+            "entry": {"type": "trend_flip"},
+            "filters": [],
+            "exit": {"stop_atr": 1.5, "target_atr": 3, "max_hold_min": 15},
+        }
+    )
+    strat, opts = rules.compile_rule(spec)
+    assert opts == {"max_hold_min": 15.0}
+    bt = run_backtest(df, strat, cfg, SPEC, equity0=5000.0, **opts)
+    bars = frame_to_bars(df)
+    f = Feeder(df, cfg=cfg)
+    f.ledger.register("paper", "lab_t", LAB_KIND, spec)
+    for k, (b, (state, allowed)) in enumerate(zip(bars, _states(cfg, bars))):
+        f.i = k
+        f.ledger.on_bar(b, None, state, allowed)
+    shadow = pd.DataFrame(f.ledger.closed("lab_t"))
+    engine = bt.trades[bt.trades.exit_reason != "end_of_data"].reset_index(drop=True)
+    assert (engine.exit_reason == "time").sum() >= 3 and len(shadow) == len(engine)
+    assert list(shadow.exit_reason) == list(engine.exit_reason)
+    np.testing.assert_allclose(shadow.exit_price, engine.exit_price, atol=1e-9)
+    np.testing.assert_allclose(shadow.net_pnl, engine.net_pnl, atol=1e-9)
+    held = engine[engine.exit_reason == "time"]
+    assert ((held.exit_time - held.entry_time) == 900).all()

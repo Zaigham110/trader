@@ -311,3 +311,138 @@ def frame_to_ticks(df: pd.DataFrame) -> list[Tick]:
     bids = df["bid"].to_numpy(dtype="float64").tolist()
     asks = df["ask"].to_numpy(dtype="float64").tolist()
     return [Tick(time_msc=t, bid=b, ask=a) for t, b, a in zip(times, bids, asks)]
+
+
+# --------------------------------------------------------------------------------------------------
+# large files: ticks → 1-minute bars without holding the file in memory
+
+
+@dataclass(slots=True)
+class BarsReport:
+    """Result of :func:`minute_bars_from_file`: bars plus data-quality counters."""
+
+    bars: pd.DataFrame
+    rows_total: int = 0
+    malformed: int = 0
+    crossed: int = 0
+    out_of_order_chunks: int = 0
+    symbols: tuple[str, ...] = ()
+
+
+_BAR_FIELDS = (
+    "time",
+    "bid_open",
+    "bid_high",
+    "bid_low",
+    "bid_close",
+    "ask_open",
+    "ask_high",
+    "ask_low",
+    "ask_close",
+    "ticks",
+)
+
+
+def _member_streams(path: Path):  # noqa: ANN202 - generator of binary streams
+    """Yield one readable binary stream per CSV in ``path`` (csv, csv.gz or zip), unread."""
+    suffix = path.suffix.lower()
+    if suffix == ".zip":
+        with zipfile.ZipFile(path) as zf:
+            names = [
+                n
+                for n in zf.namelist()
+                if not n.endswith("/")
+                and not Path(n).name.startswith(".")
+                and Path(n).suffix.lower() in (".csv", ".txt", ".gz")
+            ]
+            if not names:
+                raise ValueError(f"{path}: zip archive contains no CSV member")
+            for name in sorted(names):
+                with zf.open(name) as fh:
+                    if name.lower().endswith(".gz"):
+                        with gzip.GzipFile(fileobj=fh) as gz:
+                            yield io.BufferedReader(gz)  # type: ignore[arg-type]
+                    else:
+                        yield io.BufferedReader(fh)  # type: ignore[arg-type]
+    elif suffix in (".gz", ".gzip"):
+        with gzip.open(path, "rb") as gz:
+            yield io.BufferedReader(gz)  # type: ignore[arg-type]
+    else:
+        with path.open("rb") as fh:
+            yield fh
+
+
+def _merge_minutes(parts: list[pd.DataFrame]) -> pd.DataFrame:
+    """Join per-chunk bars: a minute cut by a chunk border becomes one bar again."""
+    if not parts:
+        return pd.DataFrame({c: [] for c in _BAR_FIELDS})
+    df = pd.concat(parts, ignore_index=True)
+    how = {
+        "bid_open": "first",
+        "bid_high": "max",
+        "bid_low": "min",
+        "bid_close": "last",
+        "ask_open": "first",
+        "ask_high": "max",
+        "ask_low": "min",
+        "ask_close": "last",
+        "ticks": "sum",
+    }
+    return df.groupby("time", sort=True, as_index=False).agg(how)[list(_BAR_FIELDS)]
+
+
+def minute_bars_from_file(path: str | Path, chunk_rows: int = 1_000_000) -> BarsReport:
+    """Read an Exness tick file of any size and return its 1-minute bid/ask bars.
+
+    The file is read ``chunk_rows`` at a time, so a month of gold ticks (hundreds of MB) needs
+    little memory. Same cleaning as :func:`load_exness_ticks`, except that exact duplicate ticks
+    are kept (they change a bar's tick count only). Ticks must be in time order across chunks, as
+    Exness writes them; a chunk that starts before the previous one ended is counted.
+    """
+    from goldtrader.data.resample import TickArrays, bars_from_arrays
+
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(p)
+    rep = BarsReport(bars=pd.DataFrame())
+    parts: list[pd.DataFrame] = []
+    symbols: set[str] = set()
+    last_ms = -1
+    for fh in _member_streams(p):
+        header = _has_header(fh.peek(4096)[:4096])
+        reader = pd.read_csv(
+            fh,
+            header=0 if header else None,
+            dtype="string",
+            skip_blank_lines=True,
+            on_bad_lines="skip",
+            skipinitialspace=True,
+            keep_default_na=False,
+            na_values=[""],
+            encoding="utf-8",
+            encoding_errors="replace",
+            chunksize=chunk_rows,
+        )
+        for df in reader:
+            rep.rows_total += len(df)
+            time_col, bid_col, ask_col, sym_col = _pick_columns(df)
+            t = parse_timestamps(df[time_col])
+            bid = pd.to_numeric(df[bid_col].str.strip(), errors="coerce").to_numpy("float64")
+            ask = pd.to_numeric(df[ask_col].str.strip(), errors="coerce").to_numpy("float64")
+            ok = (~np.isnan(t)) & np.isfinite(bid) & np.isfinite(ask) & (bid > 0) & (ask > 0)
+            rep.malformed += int((~ok).sum())
+            crossed = ok & (bid > ask)
+            rep.crossed += int(crossed.sum())
+            ok &= ~crossed
+            if sym_col is not None:
+                symbols.update(str(s) for s in df[sym_col][ok].str.strip().dropna().unique())
+            if not ok.any():
+                continue
+            arr = TickArrays.from_arrays(t[ok].astype("int64"), bid[ok], ask[ok])
+            if int(arr.time_msc[0]) < last_ms - 60_000:
+                rep.out_of_order_chunks += 1
+            last_ms = max(last_ms, int(arr.time_msc[-1]))
+            parts.append(bars_from_arrays(arr, 60)[list(_BAR_FIELDS)].reset_index(drop=True))
+    rep.bars = _merge_minutes(parts)
+    rep.symbols = tuple(sorted(symbols))
+    return rep

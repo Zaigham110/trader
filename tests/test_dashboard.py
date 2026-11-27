@@ -688,3 +688,73 @@ def test_owner_commands_need_a_fresh_token_and_only_queue_a_row(tmp_path):
     ):
         with pytest.raises(sqlite3.DatabaseError):
             conn.execute(sql)
+
+
+def test_the_trading_floor_page_and_its_live_data(tmp_path):
+    """D-099: a page of its own that shows the team at work; everything on it is read-only."""
+    path = _db(tmp_path)
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "INSERT INTO agent_runs(run_id, agent, started_ms, finished_ms, status, output_json) "
+        "VALUES ('h1', 'head_trader', ?, ?, 'ok', '{}')",
+        (NOW - 60_000, NOW - 50_000),
+    )
+    conn.execute(
+        "INSERT INTO proposals(proposal_id, created_ms, bot, bundle_id, action, confidence, thesis, "
+        "invalidation, agrees_with_signal, inputs_hash, raw_json, gate_status, gate_reason) VALUES "
+        "('h1', ?, 'head_trader', 'head_trader', 'wait', 0.5, 'Nothing worth the spread right now.', "
+        "'A clean break of the range.', 1, 'x', '{}', 'gated', 'wait')",
+        (NOW - 50_000,),
+    )
+    for kind, text, value in (
+        ("wake", "Woken: start of your shift", None),
+        ("look", "Reading the market on five timeframes", None),
+        ("sleep", "Next look in 30 minutes", NOW + 29 * 60_000),
+    ):
+        conn.execute(
+            "INSERT INTO agent_activity(at_ms, agent, kind, text, value) VALUES (?,?,?,?,?)",
+            (NOW - 55_000, "head_trader", kind, text, value),
+        )
+    conn.execute(
+        "INSERT INTO agent_alarms(agent, created_ms, kind, value, reason) VALUES "
+        "('head_trader', ?, 'price_above', 4010.0, 'near the stop')",
+        (NOW,),
+    )
+    conn.execute(
+        "INSERT INTO agent_notes(agent, created_ms, kind, text) VALUES "
+        "('head_trader', ?, 'plan', 'Wait for the range to break.')",
+        (NOW,),
+    )
+    conn.commit()
+    conn.close()
+    srv = DashboardServer(path, Gateway(), port=0, clock_ms=lambda: NOW)
+    srv.start()
+    try:
+        for asset, ctype, mark in (
+            ("/floor", "text/html", b"<title>Trading floor</title>"),
+            ("/floor.css", "text/css", b".floor"),
+            ("/floor.js", "javascript", b"/api/floor"),
+        ):
+            code, h, raw = _get(srv.port, asset)
+            assert code == 200 and ctype in h["Content-Type"] and mark in raw
+            assert b"http://" not in raw and b"https://" not in raw  # nothing from outside
+            assert b"<script>" not in raw and b"onclick=" not in raw and b"innerHTML" not in raw
+        code, _h, raw = _get(srv.port, "/api/floor")
+        d = json.loads(raw)
+        assert code == 200 and d["now_ms"] == NOW and d["tick"]["bid"] is not None
+        head = d["head"]
+        assert head["on"] and not head["working"] and head["next_wake_ms"] == NOW + 29 * 60_000
+        assert head["decision"]["action"] == "wait" and head["record"]["trades"] == 0
+        assert [a["value"] for a in head["alarms"]] == [4010.0]
+        assert [n["kind"] for n in head["notes"]] == ["plan"]
+        assert [a["kind"] for a in d["activity"]] == ["wake", "look", "sleep"]
+        assert {x["key"] for x in d["desks"]} >= {"research", "review", "chat"}
+        assert {x["name"] for x in d["next_hires"]} == {"Researcher", "Coach"}
+        assert [x["key"] for x in d["stood_down"]] == ["strategy", "risk_advisor"]
+        # only what is new since the last line the page has
+        last = d["activity"][-1]["id"]
+        assert json.loads(_get(srv.port, f"/api/floor?after={last}")[2])["activity"] == []
+        newer = json.loads(_get(srv.port, f"/api/floor?after={last - 1}")[2])["activity"]
+        assert [a["kind"] for a in newer] == ["sleep"]
+    finally:
+        srv.stop()

@@ -330,6 +330,12 @@ class ShadowLedger:
             if state in FLATTEN_STATES:
                 px = self.cost.exit_price(pos.side, b.bid_open, b.ask_open, self.spec)
                 self._close(bd, b, px, "session_flatten", events)
+            elif (
+                bd.exit.get("max_hold_min")
+                and b.time - pos.entry_ms // 1000 >= float(bd.exit["max_hold_min"]) * 60
+            ):  # a lab rule's time exit, as in `backtest.engine`
+                px = self.cost.exit_price(pos.side, b.bid_open, b.ask_open, self.spec)
+                self._close(bd, b, px, "time", events)
             elif pos.side == "long":
                 if b.bid_low <= pos.sl:
                     px = min(pos.sl, b.bid_open) if self.cost.stop_gap_fill else pos.sl

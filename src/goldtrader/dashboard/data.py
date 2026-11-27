@@ -40,6 +40,7 @@ RUNNING_WINDOW_MS = 180_000  # an unfinished run older than this is treated as a
 
 # (key in agent_runs / llm_calls, label, role). Order is the order of the cards.
 LLM_AGENTS: tuple[tuple[str, str, str], ...] = (
+    ("head_trader", "Head trader", "Decides entries, exits and stop moves itself"),
     ("strategy", "Strategy", "Proposes enter / exit / wait each cycle"),
     ("risk_advisor", "Risk advisor", "Advises a risk budget (0-100) each cycle"),
     ("research", "Research", "Reads news and extracts gold-relevant events"),
@@ -1365,4 +1366,252 @@ def lab(conn: sqlite3.Connection, now_ms: int) -> dict[str, Any] | None:
         "lessons": lessons,
         "runs": runs,
         "running": any(r["status"] == "running" for r in runs),
+    }
+
+
+# ------------------------------------------------------------------------------- trading floor
+# D-099: the live page that shows the team at work. (key in agent_runs, name, what it does).
+FLOOR_DESKS: tuple[tuple[str, str, str], ...] = (
+    ("research", "News desk", "Reads the news and marks what matters for gold"),
+    ("review", "Reviewer", "Goes over every closed trade and writes the lesson"),
+    ("nightly_review", "Night analyst", "Each night: what the results say, as a playbook"),
+    ("strategy_ideas", "Idea desk", "Each night: new variations to try on paper"),
+    ("daily_brief", "Briefing", "Writes the daily and weekly brief"),
+    ("chat", "Assistant", "Answers the owner here and on Telegram"),
+)
+FLOOR_OLD: tuple[tuple[str, str, str], ...] = (
+    ("strategy", "Strategy agent", "Said yes or no to a code signal"),
+    ("risk_advisor", "Risk advisor", "Advised a risk budget each cycle"),
+)
+FLOOR_CODE: tuple[tuple[str, str, str], ...] = (
+    (
+        "gateway",
+        "Risk desk",
+        "Code: checks every order against the limits, the only way to the broker",
+    ),
+    ("brain", "Floor manager", "Code: wakes the agents and keeps the record"),
+    ("signals", "Channel watch", "Code: reads the Telegram signal channels"),
+)
+FLOOR_NEXT: tuple[tuple[str, str], ...] = (
+    ("Researcher", "Will test ideas in the lab itself and write skills (step 2)"),
+    ("Coach", "Will score every agent and run the floor meeting (step 3)"),
+)
+HEAD = "head_trader"
+# D-100: what the Head trader is measured against. The rule that traded this account before it
+# (1-minute trend flip, stop 5.5 and target 16.5 x ATR) keeps trading on paper, same lot.
+BENCHMARK = "paper_flip_wide"
+
+
+def scoreboard(conn: sqlite3.Connection) -> dict[str, Any]:
+    """The Head trader against the old rule on paper, from the moment the Head trader started.
+    Closed trades only. Doing nothing is the third line: zero."""
+    since = conn.execute(
+        "SELECT MIN(started_ms) FROM agent_runs WHERE agent=?", (HEAD,)
+    ).fetchone()[0]
+    if since is None:
+        return {"since_ms": None, "rows": []}
+
+    def line(name: str, what: str, sql: str, args: tuple) -> dict[str, Any]:
+        n, wins, net, sum_r = conn.execute(sql, args).fetchone()
+        return {
+            "name": name,
+            "what": what,
+            "trades": n,
+            "won": int(wins),
+            "net_usd": round(float(net), 2),
+            "total_r": round(float(sum_r), 2),
+        }
+
+    agg = (
+        "SELECT COUNT(*), COALESCE(SUM(net_pnl > 0), 0), COALESCE(SUM(net_pnl), 0), "
+        "COALESCE(SUM(r_multiple), 0) FROM "
+    )
+    rows_ = [
+        line(
+            "Head trader",
+            "real demo trades it opened",
+            agg + "trades WHERE bundle_id=? AND entry_ms >= ?",
+            (HEAD, since),
+        )
+    ]
+    if table_exists(conn, "shadow_trades"):
+        rows_.append(
+            line(
+                "The old rule",
+                "on paper, same lot: the rule that traded before",
+                agg + "shadow_trades WHERE bundle_id=? AND entry_ms >= ? AND exit_ms IS NOT NULL",
+                (BENCHMARK, since),
+            )
+        )
+    rows_.append(
+        {
+            "name": "Doing nothing",
+            "what": "no trades, no costs",
+            "trades": 0,
+            "won": 0,
+            "net_usd": 0.0,
+            "total_r": 0.0,
+        }  # fmt: skip
+    )
+    return {"since_ms": since, "rows": rows_}
+
+
+def _floor_run(conn: sqlite3.Connection, agent: str, now_ms: int, day_ms: int) -> dict[str, Any]:
+    r = _one(
+        conn,
+        "SELECT started_ms, finished_ms, status, output_json FROM agent_runs WHERE agent=? "
+        "ORDER BY started_ms DESC LIMIT 1",
+        (agent,),
+    )
+    n, cost = conn.execute(
+        "SELECT COUNT(DISTINCT run_id), COALESCE(SUM(cost_usd), 0) FROM llm_calls "
+        "WHERE agent=? AND created_ms >= ?",
+        (agent, day_ms),
+    ).fetchone()
+    out = {"working": False, "last_ms": None, "status": None, "text": ""}
+    if r is not None:
+        working = r["finished_ms"] is None and now_ms - r["started_ms"] < RUNNING_WINDOW_MS
+        out = {
+            "working": working,
+            "last_ms": r["started_ms"],
+            "status": r["status"],
+            "text": "" if working else summarise_output(agent, _loads(r["output_json"], None)),
+        }
+    return {**out, "runs_today": n, "cost_today": round(cost, 4)}
+
+
+def floor(conn: sqlite3.Connection, gateway: Any, now_ms: int, after: int = 0) -> dict[str, Any]:
+    """Everything the Trading floor page shows, small enough to ask for every second or two."""
+    day = now_ms - now_ms % 86_400_000
+    state = None
+    if gateway is not None:
+        try:
+            state = gateway.state()
+        except Exception:  # noqa: BLE001
+            state = None
+    tick = None
+    if state is not None:
+        tick = {
+            "bid": state.bid,
+            "ask": state.ask,
+            "spread_pips": state.spread_pips,
+            "session": state.session,
+            "equity": state.equity,
+            "day_pnl": state.day_pnl,
+            "paused": state.paused,
+            "kill_switch": state.kill_switch,
+        }
+    positions = list(state.positions or []) if state is not None else open_positions(conn)
+    head_run = _floor_run(conn, HEAD, now_ms, day)
+    head_on = head_run["last_ms"] is not None and now_ms - head_run["last_ms"] < 6 * 3_600_000
+    has = {t: table_exists(conn, t) for t in ("agent_activity", "agent_alarms", "agent_notes")}
+    sleep = None
+    if has["agent_activity"]:
+        sleep = _one(
+            conn,
+            "SELECT value FROM agent_activity WHERE agent=? AND kind='sleep' ORDER BY id DESC LIMIT 1",
+            (HEAD,),
+        )
+    n, wins, net, sum_r = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(net_pnl > 0), 0), COALESCE(SUM(net_pnl), 0), "
+        "COALESCE(SUM(r_multiple), 0) FROM trades WHERE bundle_id=?",
+        (HEAD,),
+    ).fetchone()
+    alarms: list[dict[str, Any]] = []
+    if has["agent_alarms"]:
+        alarms = rows(
+            conn.execute(
+                "SELECT id, kind, value, reason, created_ms FROM agent_alarms WHERE agent=? "
+                "AND status='active' ORDER BY id",
+                (HEAD,),
+            )
+        )
+    notes: list[dict[str, Any]] = []
+    if has["agent_notes"]:
+        notes = rows(
+            conn.execute(
+                "SELECT id, kind, text, created_ms FROM agent_notes WHERE agent=? AND active=1 "
+                "ORDER BY id DESC LIMIT 30",
+                (HEAD,),
+            )
+        )
+    head = {
+        **head_run,
+        "on": head_on,
+        "next_wake_ms": sleep["value"] if sleep else None,
+        "decision": _one(
+            conn,
+            "SELECT created_ms, action, side, confidence, thesis, invalidation, gate_status, "
+            "gate_reason FROM proposals WHERE bot=? ORDER BY created_ms DESC LIMIT 1",
+            (HEAD,),
+        ),
+        "alarms": alarms,
+        "notes": notes,
+        "record": {
+            "trades": n,
+            "won": int(wins),
+            "net_usd": round(float(net), 2),
+            "total_r": round(float(sum_r), 2),
+        },
+    }
+    desks = [
+        {"key": k, "name": name, "role": role, **_floor_run(conn, k, now_ms, day)}
+        for k, name, role in FLOOR_DESKS
+    ]
+    old = []
+    for k, name, role in FLOOR_OLD:
+        r = _floor_run(conn, k, now_ms, day)
+        # with the Head trader deciding, the signal cycle and its two agents do not run (D-098)
+        r["stood_down"] = head_on and (r["last_ms"] is None or r["last_ms"] < head_run["last_ms"])
+        old.append({"key": k, "name": name, "role": role, **r})
+    code = []
+    for proc, name, role in FLOOR_CODE:
+        hb = _one(conn, "SELECT last_ms, status FROM heartbeats WHERE process=?", (proc,))
+        code.append(
+            {
+                "key": proc,
+                "name": name,
+                "role": role,
+                "alive": hb is not None and now_ms - hb["last_ms"] < 90_000,
+                "last_ms": hb["last_ms"] if hb else None,
+            }
+        )
+    activity: list[dict[str, Any]] = []
+    if has["agent_activity"] and after > 0:
+        activity = rows(
+            conn.execute(
+                "SELECT id, at_ms, agent, kind, text FROM agent_activity WHERE id > ? ORDER BY id "
+                "LIMIT 100",
+                (after,),
+            )
+        )
+    elif has["agent_activity"]:
+        activity = rows(
+            conn.execute(
+                "SELECT id, at_ms, agent, kind, text FROM agent_activity ORDER BY id DESC LIMIT 60"
+            )
+        )[::-1]
+    return {
+        "now_ms": now_ms,
+        "tick": tick,
+        "positions": positions,
+        "head": head,
+        "desks": desks,
+        "stood_down": old,
+        "code": code,
+        "next_hires": [{"name": a, "role": b} for a, b in FLOOR_NEXT],
+        "scoreboard": scoreboard(conn),
+        "activity": activity,
+        "trades": rows(
+            conn.execute(
+                "SELECT bundle_id, side, exit_ms, net_pnl, r_multiple, exit_reason FROM trades "
+                "ORDER BY exit_ms DESC LIMIT 6"
+            )
+        ),
+        "ai_cost_today": round(
+            conn.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM llm_calls WHERE created_ms >= ?", (day,)
+            ).fetchone()[0],
+            4,
+        ),
     }

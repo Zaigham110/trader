@@ -447,7 +447,7 @@ class GatewayService:
         Returns True when a stop was moved. Never raises: a trailing fault must not stop the loop."""
         r = self.cfg.owner.risk
         state = self._trail_state
-        if r.trail_distance_r <= 0 or not snap.positions:
+        if (r.trail_distance_r <= 0 and not r.trail_by_bundle) or not snap.positions:
             state.clear()
             return False
         acted = False
@@ -458,23 +458,30 @@ class GatewayService:
                 st = state.get(p.ticket)
                 if st is None:
                     row = self.repo.c.execute(
-                        "SELECT initial_stop FROM positions WHERE position_id=?", (p.ticket,)
+                        "SELECT initial_stop, bundle_id FROM positions WHERE position_id=?",
+                        (p.ticket,),
                     ).fetchone()
                     initial = float(row[0]) if row and row[0] else 0.0
+                    # a lab rule's positions trail at the rule's own distance (D-097)
+                    after_r, dist_r = r.trail_by_bundle.get(
+                        row[1] if row else None, (r.trail_after_r, r.trail_distance_r)
+                    )
                     st = state[p.ticket] = {
                         "dist0": abs(p.price_open - initial) if initial > 0 else 0.0,
                         "best": p.price_open,
                         "wait_until": 0,
+                        "after": after_r * 1.0,
+                        "dist": dist_r * 1.0,
                     }
                 long = p.side == "long"
                 px = snap.market.bid if long else snap.market.ask
-                if st["dist0"] <= 0 or p.sl <= 0 or not px or px <= 0:
+                if st["dist0"] <= 0 or st["dist"] <= 0 or p.sl <= 0 or not px or px <= 0:
                     continue
                 st["best"] = max(st["best"], px) if long else min(st["best"], px)
                 gain = st["best"] - p.price_open if long else p.price_open - st["best"]
-                if gain < r.trail_after_r * st["dist0"] or now < st["wait_until"]:
+                if gain < st["after"] * st["dist0"] or now < st["wait_until"]:
                     continue
-                trail = r.trail_distance_r * st["dist0"]
+                trail = st["dist"] * st["dist0"]
                 new = round(st["best"] - trail if long else st["best"] + trail, self.spec.digits)
                 better = new - p.sl if long else p.sl - new
                 if better < max(0.1 * trail, 10 * self.spec.point):
