@@ -11,7 +11,11 @@
   const TZ_S = -new Date().getTimezoneOffset() * 60;
   const clock = ms => new Date(ms).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
   const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const KIND = {wake: "WOKEN", look: "LOOKING", alarm: "ALARM", note: "NOTE", decision: "DECISION", order: "ORDER", sleep: "RESTING"};
+  const KIND = {wake: "WOKEN", look: "LOOKING", alarm: "ALARM", note: "NOTE", decision: "DECISION", order: "ORDER", sleep: "RESTING", meeting: "MEETING"};
+  const WHO = {head_trader: "Head trader", head_trader_chair: "Head trader", researcher: "Researcher", coach: "Coach", review: "Reviewer",
+               research: "News desk", gateway: "Risk desk", brain: "Floor manager", nightly_review: "Night analyst", strategy_ideas: "Idea desk",
+               daily_brief: "Briefing", chat: "Assistant"};
+  const SPEAK_MS = 9000;  // how long a line said at the meeting stays over a desk
   const W = 1240, H = 770, ASLEEP_MS = 30 * 60000;
 
   function ago(ms, now) {
@@ -28,7 +32,7 @@
   }
 
   const S = {lastId: 0, bid: null, minutes: 1, noteKind: "all", data: null, skew: 0, decisionAt: null, ch: null, series: null,
-             lines: [], levels: [], key: "", fails: 0, runActivity: "", saidAt: 0, saidText: "", sel: null, st: {}};
+             lines: [], levels: [], key: "", fails: 0, runActivity: "", saidAt: 0, saidText: "", deskSaid: {}, spoke: {}, sel: null, st: {}};
 
   // ================================================================== the office
   // where everyone sits: [key, x (centre), y (top), kind, shirt, hair]; positions are on the floor
@@ -36,12 +40,12 @@
     ["head_trader", 620, 20, "boss", "#2f3a52", "#2b2118"],
     ["research", 110, 40, "ai", "#3f7fbf", "#5a3a1e"],
     ["review", 290, 40, "ai", "#8b5fbf", "#1d1a17"],
-    ["strategy_ideas", 950, 40, "ai", "#bf8b3f", "#6b4a2a"],
+    ["strategy_ideas", 950, 40, "old", "#6f7785", "#444"],
     ["daily_brief", 1125, 40, "ai", "#3fa58b", "#2b2118"],
-    ["nightly_review", 110, 198, "ai", "#4b5fb5", "#3a2a1a"],
+    ["nightly_review", 110, 198, "old", "#6f7785", "#444"],
     ["chat", 290, 198, "ai", "#bf5f7f", "#7a5a3a"],
-    ["next-Researcher", 950, 198, "vacant", "", ""],
-    ["next-Coach", 1125, 198, "vacant", "", ""],
+    ["researcher", 950, 198, "ai", "#5f9f4f", "#3a2a1a"],
+    ["coach", 1125, 198, "ai", "#b5524b", "#1d1a17"],
     ["signals", 110, 364, "bot", "", ""],
     ["brain", 290, 364, "bot", "", ""],
     ["strategy", 450, 364, "old", "#6f7785", "#444"],
@@ -103,22 +107,24 @@
     else if (!h.on) small = h.last_ms ? "off duty" : "not started";
     else {
       const left = h.next_wake_ms ? h.next_wake_ms - now : null;
-      small = left == null ? "resting" : left > 0 ? "next look in " + mmss(left) : "about to look";
+      const shut = d.tick && String(d.tick.session || "").toUpperCase() === "CLOSED";
+      small = shut ? "market closed" : left == null ? "resting" : left > 0 ? "next look in " + mmss(left) : "about to look";
       if (Date.now() - S.saidAt < 14000) bubble = S.saidText;
       const span = h.next_wake_ms ? Math.max(1, h.next_wake_ms - (h.last_ms || now)) : 1;
       S.st.head_trader.querySelector(".timer").style.setProperty("--p", left == null ? "0%" : Math.max(0, Math.min(100, 100 - left / span * 100)).toFixed(1) + "%");
     }
+    bubble = spoke("head_trader") || bubble;
     setStation("head_trader", h.working ? "working" : h.on ? "idle" : "asleep", "Head trader", small, bubble,
                {name: "Head trader", role: "Decides entries, exits and stop moves itself. Looks with tools, sets its own alarms, writes its own notes.",
                 last: h.decision ? h.decision.thesis : "", when: h.last_ms});
     for (const a of d.desks) {
       const asleep = !a.working && (!a.last_ms || now - a.last_ms > ASLEEP_MS);
       setStation(a.key, a.working ? "working" : asleep ? "asleep" : "idle", a.name,
-                 a.working ? "working" : a.last_ms ? "worked " + ago(a.last_ms, now) : "has not worked yet", a.working ? "Working…" : "",
+                 a.working ? "working" : a.last_ms ? "worked " + ago(a.last_ms, now) : "has not worked yet", spoke(a.key) || (a.working ? (S.deskSaid[a.key] || "Working…") : ""),
                  {name: a.name, role: a.role, last: a.text, when: a.last_ms, runs: a.runs_today, cost: a.cost_today});
     }
     for (const c of d.code)
-      setStation(c.key, c.alive ? "idle" : "dead", c.name, c.alive ? "running" : "NOT running", c.alive ? "" : "Not answering!",
+      setStation(c.key, c.alive ? "idle" : "dead", c.name, c.alive ? "running" : "NOT running", c.alive ? spoke(c.key) : "Not answering!",
                  {name: c.name, role: c.role, last: c.alive ? "Running. Last heartbeat " + ago(c.last_ms, now) + "." : "Not running. Last seen " + ago(c.last_ms, now) + ".", when: c.last_ms});
     for (const a of d.stood_down)
       setStation(a.key, a.working ? "working" : a.stood_down ? "off" : "idle", a.name, a.stood_down ? "stood down" : "worked " + ago(a.last_ms, now), "",
@@ -126,6 +132,16 @@
     for (const a of d.next_hires)
       setStation("next-" + a.name, "vacant", a.name, "not hired yet", "", {name: a.name + " (vacant desk)", role: a.role, last: "", when: null});
     if (S.sel) who();
+  }
+  function spoke(key) {  // what this desk said at the floor meeting a moment ago
+    const s = S.spoke[key]; return s && Date.now() - s.at < SPEAK_MS ? s.text : "";
+  }
+  function meeting(d) {
+    const m = d.meeting || {}, last = (d.meetings || [])[0];
+    $("meeting").classList.toggle("on", !!m.running);
+    $("mt-title").textContent = m.running ? "Floor meeting in progress" : "Meeting table";
+    $("mt-sub").textContent = m.running ? m.kind + ", started " + ago(m.started_ms, d.now_ms)
+      : last ? "last meeting " + ago(last.finished_ms || last.started_ms, d.now_ms) : "no meeting held yet";
   }
   function select(key) {
     if (S.sel && S.st[S.sel]) S.st[S.sel].classList.remove("sel");
@@ -138,6 +154,9 @@
     $("who-role").textContent = i.role;
     $("who-when").textContent = i.when ? "last active " + ago(i.when, now) : "";
     $("who-last").textContent = (i.last ? "Last: " + i.last : "") + (i.runs != null ? (i.last ? "  ·  " : "") + i.runs + " runs today, $" + Number(i.cost || 0).toFixed(2) : "");
+    const sc = S.data && S.data.scores ? S.data.scores[S.sel] : null, gd = S.data && S.data.guidance ? S.data.guidance[S.sel] : null;
+    $("who-score").textContent = sc ? "Coach: " + sc.score + "/5. " + sc.why : "";
+    $("who-guide").textContent = gd ? "Told by the Head trader: " + gd.text : "";
   }
   // things that travel across the room, so you can see where a decision goes
   function centre(key) { const s = seat(key); return [s[1], s[2] + 70]; }
@@ -221,6 +240,7 @@
     const state = $("h-state");
     if (h.working) state.textContent = "Working";
     else if (!h.on) state.textContent = h.last_ms ? "Off duty. Last seen " + ago(h.last_ms, now) : "Not started yet";
+    else if (d.tick && String(d.tick.session || "").toUpperCase() === "CLOSED") state.textContent = "The market is closed. It looks again when it opens.";
     else if (h.next_wake_ms) { const left = h.next_wake_ms - now; state.textContent = left > 0 ? "Resting. Next look in " + mmss(left) + (h.alarms.length ? ", or sooner if an alarm fires" : "") : "About to look"; }
     else state.textContent = "Resting";
     $("h-now").hidden = !h.working;
@@ -251,9 +271,10 @@
       const w = el("div"); w.appendChild(el("dt", null, k)); w.appendChild(el("dd", cls, v)); rec.appendChild(w);
     }
   }
-  let typing = 0;
+  let typing = 0, typed = null;
   function type(node, text) {
-    const mine = ++typing; node.textContent = "";
+    if (typed && typed.node !== node) typed.node.textContent = typed.text;  // a line cut short by a newer one keeps its full text
+    const mine = ++typing; typed = {node, text}; node.textContent = "";
     if (calm()) { node.textContent = text; return; }
     let i = 0;
     (function step() { if (mine !== typing) return; i = Math.min(text.length, i + 3); node.textContent = text.slice(0, i); if (i < text.length) setTimeout(step, 16); })();
@@ -300,16 +321,52 @@
   }
   function notes(d) {
     const host = $("notes"), list = d.head.notes.filter(n => S.noteKind === "all" || n.kind === S.noteKind);
-    const key = S.noteKind + ":" + list.map(n => n.id).join(",");
+    const tested = S.noteKind === "all" || S.noteKind === "skill" ? (d.skills || []) : [];
+    const key = S.noteKind + ":" + tested.map(k => "s" + k.id).join(",") + ":" + list.map(n => n.id).join(",");
     if (host.dataset.key === key) return;
     host.dataset.key = key; host.textContent = "";
-    if (!list.length) { host.appendChild(el("p", "empty", "Empty so far. Plans, lessons and skills appear here as the Head trader writes them for itself.")); return; }
+    if (!list.length && !tested.length) { host.appendChild(el("p", "empty", "Empty so far. Plans, lessons and skills appear here as the Head trader writes them for itself; skills the Researcher tested come first.")); return; }
+    const when = ms => new Date(ms).toLocaleString([], {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"});
+    const nums = (label, e) => label + ": " + (e && e.n != null ? Number(e.n).toLocaleString("en-US") + " trades, " + (e.mean_r > 0 ? "+" : e.mean_r < 0 ? "−" : "") + Math.abs(Number(e.mean_r || 0)).toFixed(2) + " R" : "no numbers");
+    for (const k of tested) {  // skills with a test behind them come first
+      const c = el("div", "note skill tested");
+      c.appendChild(el("span", "note-k", "skill")); c.appendChild(el("span", "note-tested", "tested"));
+      const p = el("p"); p.appendChild(el("b", null, k.name + ": ")); p.appendChild(document.createTextNode(k.text)); c.appendChild(p);
+      c.appendChild(el("small", "note-num", nums(k.discovery && k.discovery.days ? k.discovery.days + " days" : "history", k.discovery) + " · " + nums("unseen years", k.unseen)));
+      c.appendChild(el("time", null, when(k.created_ms)));
+      host.appendChild(c);
+    }
     for (const n of list) {
       const c = el("div", "note " + n.kind);
       c.appendChild(el("span", "note-k", n.kind)); c.appendChild(el("p", null, n.text));
-      c.appendChild(el("time", null, new Date(n.created_ms).toLocaleString([], {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"})));
+      c.appendChild(el("time", null, when(n.created_ms)));
       host.appendChild(c);
     }
+  }
+  function meetings(d) {  // the latest meeting open, older ones as one line each
+    const host = $("meetings"), list = d.meetings || [];
+    const key = list.map(m => m.id + m.status).join(",");
+    if (host.dataset.key === key) return;
+    host.dataset.key = key; host.textContent = "";
+    $("mtg-n").textContent = list.length ? (d.meetings_held || list.length) + " held" : "";
+    if (!list.length) { host.appendChild(el("p", "empty", "None held yet. Each evening the desks report, the Coach scores every agent and the Head trader decides.")); return; }
+    const when = ms => new Date(ms).toLocaleString([], {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"});
+    const who = k => WHO[k] || k;
+    const line = (cls, head, text) => { const p = el("p", cls); p.appendChild(el("b", null, head)); p.appendChild(document.createTextNode(text)); return p; };
+    const m = list[0], box = el("div", "mtg " + m.status);
+    const top = el("div", "mtg-top"); top.appendChild(el("span", "note-k", m.kind)); top.appendChild(el("time", null, when(m.finished_ms || m.started_ms) + (m.cost_usd ? " · $" + Number(m.cost_usd).toFixed(2) : "")));
+    box.appendChild(top);
+    if (m.reason) box.appendChild(line("mtg-why", "Called because: ", m.reason));
+    box.appendChild(el("p", "mtg-sum", m.summary || (m.status === "failed" ? "The meeting did not finish." : "")));
+    const dec = m.decisions || {}, off = dec.plan && !dec.applied;  // decided, but nothing was written
+    if (dec.plan) box.appendChild(line("mtg-plan" + (off ? " not" : ""), off ? "Plan (not applied): " : "Plan: ", dec.plan));
+    for (const s of m.scores || []) box.appendChild(line("mtg-score s" + s.score, who(s.agent) + " " + s.score + "/5: ", s.why || ""));
+    for (const g of dec.guidance || []) box.appendChild(line("mtg-guide" + (g.applied ? "" : " not"), "To " + who(g.agent) + (g.applied ? ": " : " (not applied): "), g.text || ""));
+    for (const q of dec.questions || []) box.appendChild(line("mtg-guide" + (q.asked ? "" : " not"), q.asked ? "Asked the Researcher: " : "Not asked (" + (q.why || "nothing was applied") + "): ", q.text || ""));
+    if (dec.notes_retired || dec.skills_retired) box.appendChild(line("mtg-rep", "Retired: ", (dec.notes_retired || 0) + " note(s), " + (dec.skills_retired || 0) + " skill(s)"));
+    for (const r of m.reports || []) box.appendChild(line("mtg-rep", who(r.agent) + ": ", (r.said || "") + (r.suggestion ? " Suggestion: " + r.suggestion : "")));
+    host.appendChild(box);
+    for (const o of list.slice(1)) host.appendChild(line("mtg-old" + (o.status === "failed" ? " bad" : ""), o.kind + ", " + when(o.finished_ms || o.started_ms) + (o.status === "failed" ? " (did not finish): " : ": "), o.summary || o.status));
   }
   function trades(d) {
     const host = $("trades"), key = d.trades.map(t => t.exit_ms).join(",");
@@ -334,11 +391,14 @@
       const li = el("li", "ev " + a.kind + (first ? "" : " new"));
       li.appendChild(el("span", "ev-k", KIND[a.kind] || a.kind.toUpperCase()));
       const text = el("span", "ev-t"); li.appendChild(text);
-      li.appendChild(el("span", "ev-w", clock(a.at_ms) + " · Head trader"));
+      const mine = !a.agent || a.agent === "head_trader";  // only its lines move the Head trader's desk
+      li.appendChild(el("span", "ev-w", clock(a.at_ms) + " · " + (WHO[a.agent] || a.agent || "Head trader")));
       host.insertBefore(li, host.firstChild);
       if (first) text.textContent = a.text;
-      else { type(text, a.text); watch(a); act(a); S.saidAt = Date.now(); S.saidText = a.text; }
-      if (a.kind !== "sleep") S.runActivity = a.text;
+      else { type(text, a.text); if (mine) { watch(a); act(a); S.saidAt = Date.now(); S.saidText = a.text; } }
+      if (a.kind === "meeting") { if (!first) S.spoke[a.agent === "head_trader_chair" ? "head_trader" : a.agent] = {text: a.text, at: Date.now()}; }
+      else if (!mine) S.deskSaid[a.agent] = a.text;
+      else if (a.kind !== "sleep") S.runActivity = a.text;
       while (host.children.length > 150) host.removeChild(host.lastChild);
     }
     $("feed-empty").hidden = host.children.length > 0;
@@ -421,7 +481,7 @@
       const d = await r.json();
       S.fails = 0; S.data = d; S.skew = d.now_ms - Date.now();
       if (!d.head.working && !d.activity.length && Date.now() - S.saidAt > 14000) S.runActivity = "";
-      ticker(d); feed(d, first); office(d); head(d); score(d); alarms(d); notes(d); trades(d); levels(d); liveCandle();
+      ticker(d); feed(d, first); office(d); meeting(d); head(d); score(d); alarms(d); notes(d); meetings(d); trades(d); levels(d); liveCandle();
     } catch (e) {
       if (++S.fails >= 3) { $("live").className = "live off"; $("live-t").textContent = "dashboard not answering"; }
     }
@@ -429,7 +489,7 @@
   function second() {  // countdowns move every second without asking the server
     $("t-clock").textContent = clock(Date.now());
     const d = S.data;
-    if (d) { d.now_ms = Date.now() + S.skew; office(d); head(d); alarms(d); }
+    if (d) { d.now_ms = Date.now() + S.skew; office(d); meeting(d); head(d); alarms(d); }
   }
 
   document.addEventListener("DOMContentLoaded", async () => {

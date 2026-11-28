@@ -150,6 +150,8 @@ class BotContext:
     trade: dict[str, Any] | None = None
     attribution: dict[str, float] | None = None
     brief_numbers: dict[str, Any] = field(default_factory=dict)
+    # what the Head trader told this agent at the last floor meeting (D-098 step 3)
+    guidance: str = ""
 
     def snapshot(self) -> dict[str, Any]:
         """JSON-able view of every input except `cfg` (for `inputs_hash`, R-030)."""

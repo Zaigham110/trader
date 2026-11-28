@@ -37,10 +37,19 @@ def period_start_ms(period: str, now_ms: int) -> int:
 
 
 RUNNING_WINDOW_MS = 180_000  # an unfinished run older than this is treated as abandoned
+# The Researcher's one run lasts up to an hour, most of it inside a backtest.
+LONG_RUNNING_MS = {"researcher": 2 * 3_600_000}
+
+
+def running_window_ms(agent: str) -> int:
+    return LONG_RUNNING_MS.get(agent, RUNNING_WINDOW_MS)
+
 
 # (key in agent_runs / llm_calls, label, role). Order is the order of the cards.
 LLM_AGENTS: tuple[tuple[str, str, str], ...] = (
     ("head_trader", "Head trader", "Decides entries, exits and stop moves itself"),
+    ("researcher", "Researcher", "Tests the Head trader's ideas on years of history"),
+    ("coach", "Coach", "Scores every agent on the measured facts and advises the Head trader"),
     ("strategy", "Strategy", "Proposes enter / exit / wait each cycle"),
     ("risk_advisor", "Risk advisor", "Advises a risk budget (0-100) each cycle"),
     ("research", "Research", "Reads news and extracts gold-relevant events"),
@@ -113,7 +122,7 @@ def summarise_output(agent: str, out: Any) -> str:
         return _clip(f"{out.get('outcome_class') or '?'}: " + "; ".join(str(x) for x in lessons))
     if agent == "chat":
         return "Answered the owner"  # the text itself stays in the chat
-    for key in ("summary", "thesis", "text", "headline"):
+    for key in ("summary", "thesis", "text", "headline", "answer"):
         if out.get(key):
             return _clip(out[key])
     return ""
@@ -165,9 +174,9 @@ def agents(conn: sqlite3.Connection, now_ms: int) -> list[dict[str, Any]]:
             last["summary"] = summarise_output(key, output)
             last["failure_reason"] = _clip(last["failure_reason"], 200) or None
             last["degraded"] = bool(last["degraded"])
-            running = (
-                last["finished_ms"] is None and now_ms - last["started_ms"] < RUNNING_WINDOW_MS
-            )
+            running = last["finished_ms"] is None and now_ms - last[
+                "started_ms"
+            ] < running_window_ms(key)
         t = today.get(key, {})
         b = breakers.get(key)
         out.append(
@@ -668,12 +677,15 @@ def live(conn: sqlite3.Connection, gateway: Any, now_ms: int) -> dict[str, Any]:
     runs = rows(
         conn.execute(
             "SELECT run_id, agent, started_ms, finished_ms, status, output_json FROM agent_runs "
-            "WHERE started_ms >= ? ORDER BY started_ms",
-            (now_ms - 15 * 60_000,),
+            "WHERE started_ms >= ? OR (agent='researcher' AND finished_ms IS NULL "
+            "AND started_ms >= ?) ORDER BY started_ms",
+            (now_ms - 15 * 60_000, now_ms - running_window_ms("researcher")),
         )
     )
     for r in runs:
-        r["running"] = r["finished_ms"] is None and now_ms - r["started_ms"] < RUNNING_WINDOW_MS
+        r["running"] = r["finished_ms"] is None and now_ms - r["started_ms"] < running_window_ms(
+            r["agent"]
+        )
         out = _loads(r.pop("output_json"), None)
         r["summary"] = "" if r["running"] else summarise_output(r["agent"], out)
     two = rows(
@@ -1374,14 +1386,23 @@ def lab(conn: sqlite3.Connection, now_ms: int) -> dict[str, Any] | None:
 FLOOR_DESKS: tuple[tuple[str, str, str], ...] = (
     ("research", "News desk", "Reads the news and marks what matters for gold"),
     ("review", "Reviewer", "Goes over every closed trade and writes the lesson"),
-    ("nightly_review", "Night analyst", "Each night: what the results say, as a playbook"),
-    ("strategy_ideas", "Idea desk", "Each night: new variations to try on paper"),
     ("daily_brief", "Briefing", "Writes the daily and weekly brief"),
     ("chat", "Assistant", "Answers the owner here and on Telegram"),
+    (
+        "researcher",
+        "Researcher",
+        "Tests the Head trader's ideas on years of history and writes the skills that hold",
+    ),
+    ("coach", "Coach", "Scores every agent on the measured facts and advises the Head trader"),
 )
+RESEARCH_RUNNING_MS = 2 * 3_600_000  # a question worked on for longer than this is abandoned
 FLOOR_OLD: tuple[tuple[str, str, str], ...] = (
     ("strategy", "Strategy agent", "Said yes or no to a code signal"),
     ("risk_advisor", "Risk advisor", "Advised a risk budget each cycle"),
+    # nothing reads their output while the Head trader decides: the nightly run does its
+    # code steps only (the Coach scored both 2 of 5 for cost with no use)
+    ("nightly_review", "Night analyst", "Each night: what the results say, as a playbook"),
+    ("strategy_ideas", "Idea desk", "Each night: new variations to try on paper"),
 )
 FLOOR_CODE: tuple[tuple[str, str, str], ...] = (
     (
@@ -1392,10 +1413,7 @@ FLOOR_CODE: tuple[tuple[str, str, str], ...] = (
     ("brain", "Floor manager", "Code: wakes the agents and keeps the record"),
     ("signals", "Channel watch", "Code: reads the Telegram signal channels"),
 )
-FLOOR_NEXT: tuple[tuple[str, str], ...] = (
-    ("Researcher", "Will test ideas in the lab itself and write skills (step 2)"),
-    ("Coach", "Will score every agent and run the floor meeting (step 3)"),
-)
+FLOOR_NEXT: tuple[tuple[str, str], ...] = ()  # everyone planned has been hired
 HEAD = "head_trader"
 # D-100: what the Head trader is measured against. The rule that traded this account before it
 # (1-minute trend flip, stop 5.5 and target 16.5 x ATR) keeps trading on paper, same lot.
@@ -1470,7 +1488,7 @@ def _floor_run(conn: sqlite3.Connection, agent: str, now_ms: int, day_ms: int) -
     ).fetchone()
     out = {"working": False, "last_ms": None, "status": None, "text": ""}
     if r is not None:
-        working = r["finished_ms"] is None and now_ms - r["started_ms"] < RUNNING_WINDOW_MS
+        working = r["finished_ms"] is None and now_ms - r["started_ms"] < running_window_ms(agent)
         out = {
             "working": working,
             "last_ms": r["started_ms"],
@@ -1478,6 +1496,131 @@ def _floor_run(conn: sqlite3.Connection, agent: str, now_ms: int, day_ms: int) -
             "text": "" if working else summarise_output(agent, _loads(r["output_json"], None)),
         }
     return {**out, "runs_today": n, "cost_today": round(cost, 4)}
+
+
+MEETING_RUNNING_MS = 30 * 60_000  # a meeting 'running' for longer than this did not finish
+
+
+def _floor_meetings(conn: sqlite3.Connection, now_ms: int) -> dict[str, Any]:
+    """The meeting in progress, the last five that finished (with reports, scores and what was
+    decided, from the minutes) and the guidance that stands for each agent."""
+    out: dict[str, Any] = {
+        "meeting": {"running": False, "id": None, "kind": None, "started_ms": None},
+        "meetings": [],
+        "meetings_held": 0,
+        "guidance": {},
+        "scores": {},
+    }
+    if table_exists(conn, "meetings"):
+        now = _one(
+            conn,
+            "SELECT id, kind, started_ms FROM meetings WHERE status='running' AND started_ms > ? "
+            "ORDER BY id DESC LIMIT 1",
+            (now_ms - MEETING_RUNNING_MS,),
+        )
+        if now is not None:
+            out["meeting"] = {"running": True, **now}
+        out["meetings_held"] = conn.execute(
+            "SELECT COUNT(*) FROM meetings WHERE status != 'running'"
+        ).fetchone()[0]
+        for m in rows(
+            conn.execute(
+                "SELECT id, kind, reason, started_ms, finished_ms, status, summary, cost_usd, "
+                "minutes_json FROM meetings WHERE status != 'running' ORDER BY id DESC LIMIT 5"
+            )
+        ):
+            minutes = _loads(m.pop("minutes_json"), {})
+            minutes = minutes if isinstance(minutes, dict) else {}
+            dec = minutes.get("decisions") if isinstance(minutes.get("decisions"), dict) else {}
+            m["reports"] = [
+                {"agent": r.get("agent"), "said": r.get("said"), "suggestion": r.get("suggestion")}
+                for r in minutes.get("reports") or []
+                if isinstance(r, dict)
+            ]
+            m["scores"] = [
+                {"agent": s.get("agent"), "score": s.get("score"), "why": s.get("why")}
+                for s in minutes.get("scores") or []
+                if isinstance(s, dict)
+            ]
+            # what was decided, each marked with whether code applied it
+            done = minutes.get("applied") if isinstance(minutes.get("applied"), dict) else None
+            took = list((done or {}).get("guidance") or [])
+            asked = list((done or {}).get("questions") or [])
+            guidance = []
+            for g in dec.get("guidance") or []:
+                if not isinstance(g, dict):
+                    continue
+                ok = g.get("agent") in took
+                if ok:
+                    took.remove(g.get("agent"))
+                guidance.append({"agent": g.get("agent"), "text": g.get("text"), "applied": ok})
+            questions = []
+            for i, q in enumerate(dec.get("questions") or []):
+                res = asked[i] if i < len(asked) and isinstance(asked[i], dict) else {}
+                questions.append(
+                    {
+                        "text": q,
+                        "asked": res.get("status") == "asked",
+                        "why": res.get("error"),
+                    }
+                )
+            m["decisions"] = {
+                "plan": dec.get("plan"),
+                "applied": done is not None,
+                "guidance": guidance,
+                "questions": questions,
+                "notes_retired": (done or {}).get("notes_retired", 0),
+                "skills_retired": (done or {}).get("skills_retired", 0),
+            }
+            out["meetings"].append(m)
+    if table_exists(conn, "agent_guidance"):
+        for g in rows(
+            conn.execute(
+                "SELECT agent, text, created_ms FROM agent_guidance WHERE active=1 ORDER BY id"
+            )
+        ):
+            out["guidance"][g["agent"]] = {"text": g["text"], "created_ms": g["created_ms"]}
+    if table_exists(conn, "agent_scores"):
+        for s in rows(
+            conn.execute(
+                "SELECT agent, score, why, at_ms FROM agent_scores WHERE id IN "
+                "(SELECT MAX(id) FROM agent_scores GROUP BY agent)"
+            )
+        ):
+            out["scores"][s["agent"]] = {"score": s["score"], "why": s["why"], "at_ms": s["at_ms"]}
+    return out
+
+
+def _floor_research(conn: sqlite3.Connection) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(tested skills still in use, the last five questions to the Researcher), newest first."""
+    skills: list[dict[str, Any]] = []
+    if table_exists(conn, "skills"):
+        for s in rows(
+            conn.execute(
+                "SELECT id, name, text, created_ms, evidence_json FROM skills "
+                "WHERE status='tested' ORDER BY id DESC LIMIT 30"
+            )
+        ):
+            ev = _loads(s.pop("evidence_json"), {})
+            ev = ev if isinstance(ev, dict) else {}
+            for part in ("discovery", "unseen"):
+                e = ev.get(part) if isinstance(ev.get(part), dict) else {}
+                s[part] = {
+                    "n": e.get("n"),
+                    "mean_r": e.get("mean_r"),
+                    "net": e.get("net_usd"),
+                    "days": e.get("days"),
+                }
+            skills.append(s)
+    research: list[dict[str, Any]] = []
+    if table_exists(conn, "research_requests"):
+        research = rows(
+            conn.execute(
+                "SELECT id, question, status, answer, created_ms, started_ms, finished_ms "
+                "FROM research_requests ORDER BY id DESC LIMIT 5"
+            )
+        )
+    return skills, research
 
 
 def floor(conn: sqlite3.Connection, gateway: Any, now_ms: int, after: int = 0) -> dict[str, Any]:
@@ -1503,7 +1646,9 @@ def floor(conn: sqlite3.Connection, gateway: Any, now_ms: int, after: int = 0) -
         }
     positions = list(state.positions or []) if state is not None else open_positions(conn)
     head_run = _floor_run(conn, HEAD, now_ms, day)
-    head_on = head_run["last_ms"] is not None and now_ms - head_run["last_ms"] < 6 * 3_600_000
+    # "on" means it is the one in charge, which a weekend does not change: a week without a run
+    # is what says it was switched off
+    head_on = head_run["last_ms"] is not None and now_ms - head_run["last_ms"] < 7 * 86_400_000
     has = {t: table_exists(conn, t) for t in ("agent_activity", "agent_alarms", "agent_notes")}
     sleep = None
     if has["agent_activity"]:
@@ -1558,6 +1703,24 @@ def floor(conn: sqlite3.Connection, gateway: Any, now_ms: int, after: int = 0) -
         {"key": k, "name": name, "role": role, **_floor_run(conn, k, now_ms, day)}
         for k, name, role in FLOOR_DESKS
     ]
+    skills, research = _floor_research(conn)
+    # One question takes the Researcher up to an hour, mostly inside a backtest with no model
+    # call: its desk is at work for as long as a request is marked running.
+    busy = next(
+        (
+            r
+            for r in research
+            if r["status"] == "running" and now_ms - (r["started_ms"] or 0) < RESEARCH_RUNNING_MS
+        ),
+        None,
+    )
+    for d in desks:
+        if d["key"] == "researcher":
+            d["working"] = busy is not None
+            if busy is not None:
+                d["last_ms"], d["text"] = busy["started_ms"], "Testing: " + _clip(busy["question"])
+            elif research and research[0]["answer"]:
+                d["text"] = _clip(research[0]["answer"])
     old = []
     for k, name, role in FLOOR_OLD:
         r = _floor_run(conn, k, now_ms, day)
@@ -1601,6 +1764,9 @@ def floor(conn: sqlite3.Connection, gateway: Any, now_ms: int, after: int = 0) -
         "code": code,
         "next_hires": [{"name": a, "role": b} for a, b in FLOOR_NEXT],
         "scoreboard": scoreboard(conn),
+        "skills": skills,
+        "research": research,
+        **_floor_meetings(conn, now_ms),
         "activity": activity,
         "trades": rows(
             conn.execute(

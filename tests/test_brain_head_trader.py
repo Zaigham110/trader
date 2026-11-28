@@ -281,3 +281,143 @@ def test_what_the_review_found_alarms_are_not_lost_and_a_restart_keeps_the_sched
     assert again_head.next_check_ms == wake and again_head.last_run_ms > 0
     n = len(fake.requests)
     assert again_head.step(state()) is None and len(fake.requests) == n
+
+
+def test_it_can_ask_the_researcher_and_is_shown_the_answers_and_the_tested_skills():
+    """Step 2 of D-098: ideas are tested on history by the Researcher, in its own process."""
+    import json
+
+    head, _gw, fake, conn, clock = _head()
+    ask = "Does buying a pullback to the 1-hour average in an uptrend work?"
+    fake.script("standard", [ToolCall("a", "ask_researcher", {"question": ask}), WAIT])
+    assert head.step(state()) == "wait"
+    row = conn.execute("SELECT asked_by, question, status, created_ms FROM research_requests")
+    assert tuple(row.fetchone()) == (AGENT, ask, "queued", NOW)
+    assert '"status": "asked"' in _tool_results(fake)["a"]["content"]
+    said = [r[0] for r in conn.execute("SELECT text FROM agent_activity WHERE kind='note'")]
+    assert said == [f"Asked the Researcher: {ask}"]
+    told = fake.requests[0].messages[0]["content"]
+    assert "Researcher's answers:\n- none yet" in told and "Tested skills:\n- none yet" in told
+    assert "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 4
+    # two waiting is the most; three in a day is the most
+    assert head.ask_researcher({"question": "Does a London breakout work?"})["status"] == "asked"
+    third = head.ask_researcher({"question": "Does fading a spike work?"})
+    assert third["status"] == "refused" and "2 questions are still waiting" in third["error"]
+    conn.execute("UPDATE research_requests SET status='done', answer='No: it lost in period B.'")
+    assert head.ask_researcher({"question": "Does fading a spike work?"})["status"] == "asked"
+    fourth = head.ask_researcher({"question": "Does a pin bar at the low work?"})
+    assert fourth["status"] == "refused" and "3 questions were asked" in fourth["error"]
+    assert head._describe("ask_researcher", {"question": "x"}, fourth)[1].startswith(
+        "Wanted to ask the Researcher but was refused: 3 questions"
+    )
+    clock["t"] += 25 * 3_600_000  # a day later it may ask again
+    conn.execute("UPDATE research_requests SET status='done'")
+    assert head.ask_researcher({"question": "Does a pin bar at the low work?"})["status"] == "asked"
+    # the answers and the tested skills are in front of it at the next wake
+    evidence = {
+        "discovery": {"n": 1077, "mean_r": 0.12, "net_usd": 812.4},
+        "unseen": {"n": 640, "mean_r": 0.05, "net_usd": 310.0, "holds": True},
+    }
+    for name in ("Pullback with the 1-hour trend", "An old one"):
+        conn.execute(
+            "INSERT INTO skills(created_ms, request_id, name, text, spec_json, evidence_json) "
+            "VALUES (?, 1, ?, 'Buy the pullback; stop 4 x ATR.', '{}', ?)",
+            (NOW, name, json.dumps(evidence)),
+        )
+    assert head.retire_skill({"id": 2}) == {"status": "retired"}
+    assert head.retire_skill({"id": 2}) == {"status": "not_found"}
+    fake.script("standard", [WAIT])
+    assert head.step(state()) == "wait"
+    told = fake.requests[-1].messages[0]["content"]
+    assert "- #2 [done] you asked: Does a London breakout work? -> No: it lost in period B." in told
+    assert "- #1 [done]" not in told  # the last three only
+    assert "- #4 [queued] you asked: Does a pin bar at the low work? -> no answer yet" in told
+    assert (
+        "- #1 Pullback with the 1-hour trend: Buy the pullback; stop 4 x ATR. (discovery years: "
+        "1077 trades, mean +0.12 R, net +812 USD; unseen years: 640 trades, mean +0.05 R, "
+        "net +310 USD)"
+    ) in told
+    assert "An old one" not in told
+    # an older database without the Researcher's tables: the Head trader still runs
+    conn.execute("DROP TABLE research_requests")
+    conn.execute("DROP TABLE skills")
+    clock["t"] += 46 * 60_000
+    fake.script("standard", [ToolCall("a", "ask_researcher", {"question": ask}), WAIT])
+    assert head.step(state()) == "wait"
+    assert "not set up on this database" in _tool_results(fake)["a"]["content"]
+    assert head.retire_skill({"id": 1}) == {"status": "not_found"}
+    assert "Tested skills:\n- none yet" in fake.requests[-1].messages[0]["content"]
+
+
+def test_it_can_call_a_floor_meeting_and_is_shown_what_the_last_one_decided():
+    """Step 3 of D-098: the floor meeting, the Coach's score and its own guidance."""
+    head, _gw, fake, conn, clock = _head()
+    fake.script(
+        "standard", [ToolCall("a", "call_meeting", {"reason": "Two stops in an hour"}), WAIT]
+    )
+    assert head.step(state()) == "wait"
+    asked = conn.execute("SELECT asked_by, reason, status FROM meeting_requests").fetchone()
+    assert tuple(asked) == (AGENT, "Two stops in an hour", "queued")
+    assert '"status": "asked"' in _tool_results(fake)["a"]["content"]
+    said = [r[0] for r in conn.execute("SELECT text FROM agent_activity WHERE kind='note'")]
+    assert said == ["Called a floor meeting: Two stops in an hour"]
+    assert "From the last floor meeting:\n- none yet" in fake.requests[0].messages[0]["content"]
+    assert "call_meeting" in head.spec.system_prompt.text
+    # at most one in 12 hours
+    again = head.call_meeting({"reason": "Still going badly"})
+    assert again["status"] == "refused" and "at most one in 12 hours" in again["error"]
+    assert head._describe("call_meeting", {"reason": "x"}, again)[1].startswith(
+        "Wanted a floor meeting but was refused"
+    )
+    clock["t"] += 13 * 3_600_000
+    assert head.call_meeting({"reason": "Still going badly"})["status"] == "asked"
+    # what the last meeting decided is in front of it at each wake
+    conn.execute(
+        "INSERT INTO meetings(started_ms, finished_ms, kind, status, summary) VALUES "
+        "(?, ?, 'daily', 'done', 'Too few trades to judge; stay with the London session.')",
+        (NOW, NOW),
+    )
+    conn.execute(
+        "INSERT INTO meetings(started_ms, kind, status) VALUES (?, 'called', 'failed')", (NOW,)
+    )
+    conn.execute(
+        "INSERT INTO agent_guidance(created_ms, meeting_id, agent, text) VALUES "
+        "(?, 1, ?, 'No entries in the hour before news.')",
+        (NOW, AGENT),
+    )
+    conn.execute(
+        "INSERT INTO agent_scores(meeting_id, at_ms, agent, score, why) VALUES "
+        "(1, ?, ?, 3, 'Two trades, one won: too few to judge.')",
+        (NOW, AGENT),
+    )
+    fake.script("standard", [WAIT])
+    assert head.step(state()) == "wait"
+    told = fake.requests[-1].messages[0]["content"]
+    assert (
+        "From the last floor meeting:\n"
+        "- 2025-11-04 23:46 UTC (daily): Too few trades to judge; stay with the London session.\n"
+        "- What you set yourself to do: No entries in the hour before news.\n"
+        "- The Coach scored you 3 of 5: Two trades, one won: too few to judge.\n"
+    ) in told
+    # an older database without the meeting tables: the Head trader still runs
+    for table in ("meetings", "agent_guidance", "agent_scores", "meeting_requests"):
+        conn.execute(f"DROP TABLE {table}")
+    clock["t"] += 46 * 60_000
+    fake.script("standard", [ToolCall("a", "call_meeting", {"reason": "Anything"}), WAIT])
+    assert head.step(state()) == "wait"
+    assert "not set up on this database" in _tool_results(fake)["a"]["content"]
+    assert "From the last floor meeting:\n- none yet" in fake.requests[-1].messages[0]["content"]
+
+
+def test_the_meeting_plan_is_always_the_first_of_its_notes():
+    head, _gw, _fake, conn, _clock = _head()
+    conn.execute(
+        "INSERT INTO agent_notes(agent, created_ms, kind, text) VALUES (?, ?, 'plan', ?)",
+        (AGENT, NOW, "Meeting plan: London session only."),
+    )
+    for i in range(29):  # the notebook fills up with newer notes
+        assert head.write_note({"kind": "lesson", "text": f"Lesson number {i}"})["status"] == "kept"
+    assert head.write_note({"kind": "plan", "text": "One too many"})["status"] == "refused"
+    lines = head._note_lines().splitlines()
+    assert len(lines) == 30 and lines[0] == "- #1 [plan] Meeting plan: London session only."
+    assert lines[1] == "- #30 [lesson] Lesson number 28"

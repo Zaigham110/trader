@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from goldtrader.bots.registry import BotRegistry
 from goldtrader.brain.cycle import DecisionCycle
 from goldtrader.brain.features import DbFeatures
+from goldtrader.brain.floor import guidance_line
 from goldtrader.brain.scheduler import Job, Scheduler
 from goldtrader.config.schema import Config
 from goldtrader.db.repo import Repo
@@ -32,6 +33,11 @@ from goldtrader.report import veto
 log = logging.getLogger(__name__)
 
 PAPER_EXPERIMENT = "paper"  # shadow_trades.experiment_id of owner paper candidates (D-059)
+# After starting the Researcher's process, give it this long to load the history and take the
+# request before another may be started for the same queue.
+RESEARCHER_START_GAP_MS = 10 * 60_000
+MEETING_AT_UTC = "22:30"  # inside the daily market break
+MEETING_START_GAP_MS = 3 * 60_000  # a started meeting needs a moment to mark itself
 
 
 def _spawn_detached(cmd: list[str]) -> object:
@@ -229,9 +235,23 @@ class BrainService:
         # the rule gives a signal, instead of noticing one bar in five. Registered first so a
         # triggered cycle runs in the same tick.
         self._watched_bar: int | None = None
+        self._researcher_started_ms = -RESEARCHER_START_GAP_MS
+        self._meeting_started_ms = -MEETING_START_GAP_MS
         self.scheduler.add(Job("bar_watch", self._bar_watch_job, every_seconds=2))
         if self.head.enabled:  # D-098: the Head trader decides; the signal cycle does not run
             self.scheduler.add(Job("head_trader", self._head_job, every_seconds=2))
+            # the Researcher answers its questions in a process of its own (hours of backtests)
+            self.scheduler.add(Job("researcher", self._researcher_job, every_seconds=60))
+            # the floor meeting (step 3): each evening in the market break, and when called
+            self.scheduler.add(
+                Job(
+                    "floor_meeting",
+                    self._meeting_job,
+                    daily_at_utc=MEETING_AT_UTC,
+                    only_when=self._meeting_day,
+                )
+            )
+            self.scheduler.add(Job("meeting_watch", self._meeting_watch_job, every_seconds=60))
         else:
             self.scheduler.add(
                 Job(
@@ -358,6 +378,7 @@ class BrainService:
             now_ms=now,
             cfg=self.cfg,
             news_items=items,
+            guidance=guidance_line(self.repo.c, "research"),
         )
         self.registry.run("research", ctx)
         self.news_store.mark_processed([i["item_id"] for i in items], now)
@@ -485,7 +506,9 @@ class BrainService:
                 "--db",
                 str(db),
                 "--provider",
-                self.provider_name,
+                # with the Head trader deciding, nothing reads the nightly playbook or the
+                # idea desk's output: only the code steps run (scoring, paper candidates)
+                "none" if self.head.enabled else self.provider_name,
                 "--night",
                 night,
             ]
@@ -563,6 +586,136 @@ class BrainService:
             ]
         )
         log.info("research lab session started (agent %s)", "on" if ai else "off")
+
+    def _researcher_job(self) -> None:
+        """Start the Researcher in its own process when the Head trader has asked something and
+        nothing is being worked on. One test takes minutes, so it must never run in this loop. A
+        request that never starts or never finishes is marked failed (`queue_step`), so the queue
+        cannot jam and nothing is started for the same question for ever."""
+        from goldtrader.brain.researcher import NO_PROVIDER_ANSWER, fail_queued, queue_step
+
+        now = self.clock_ms()
+        start = queue_step(self.repo.c, now)
+        if self.provider_name != "anthropic":
+            # without a real model a run can only fail, after building the whole lab for nothing
+            if fail_queued(self.repo.c, now, NO_PROVIDER_ANSWER):
+                log.warning("researcher: questions were asked but there is no model provider")
+            return
+        if not start or self.config_path is None:
+            return
+        if now - self._researcher_started_ms < RESEARCHER_START_GAP_MS:
+            return  # the process just started is still loading the history
+        db = self.repo.c.execute("PRAGMA database_list").fetchone()[2]
+        if not db:
+            return
+        self._researcher_started_ms = now
+        self.spawn(
+            [
+                sys.executable,
+                "-c",
+                "from goldtrader.cli import app; app()",
+                "researcher-run",
+                "--config",
+                str(self.config_path),
+                "--db",
+                str(db),
+                "--provider",
+                "anthropic",
+            ]
+        )
+        log.info("researcher started for a queued question")
+
+    # ------------------------------------------------------------------ the floor meeting
+    def _meeting_day(self) -> bool:
+        """Sunday to Thursday evening. On Friday and Saturday the market is shut until Sunday."""
+        return datetime.fromtimestamp(self.clock_ms() / 1000, UTC).weekday() in (0, 1, 2, 3, 6)
+
+    def _meeting_job(self) -> None:
+        """The evening meeting; on Sunday it is the weekly one, which looks at seven days. The
+        scheduler remembers only in memory that this ran, so the record decides: when tonight's
+        meeting is already there (the brain was restarted after it) nothing is started, and
+        when it is not (the brain was down at 22:30) this run is the one that was missed."""
+        now = self.clock_ms()
+        hh, mm = (int(x) for x in MEETING_AT_UTC.split(":"))
+        at = datetime.fromtimestamp(now / 1000, UTC).replace(
+            hour=hh, minute=mm, second=0, microsecond=0
+        )
+        try:
+            held = self.repo.c.execute(
+                "SELECT 1 FROM meetings WHERE kind IN ('daily', 'weekly') AND started_ms >= ? LIMIT 1",
+                (int(at.timestamp() * 1000),),
+            ).fetchone()
+        except Exception:  # noqa: BLE001 - an older database without the table
+            return
+        if held is not None:
+            return
+        self._start_meeting("weekly" if self._is_sunday() else "daily", "")
+
+    def _start_meeting(self, kind: str, reason: str) -> bool:
+        """Start a floor meeting in its own process (model calls must not hold up this loop).
+        Never two at once; a meeting that did not finish in half an hour is marked failed."""
+        from goldtrader.brain.meeting import fail_stuck
+
+        now = self.clock_ms()
+        if fail_stuck(self.repo.c, now):
+            return False
+        if self.provider_name != "anthropic" or self.config_path is None:
+            return False
+        if now - self._meeting_started_ms < MEETING_START_GAP_MS:
+            return False  # the process just started has not written its meeting row yet
+        db = self.repo.c.execute("PRAGMA database_list").fetchone()[2]
+        if not db:
+            return False
+        self._meeting_started_ms = now
+        cmd = [
+            sys.executable,
+            "-c",
+            "from goldtrader.cli import app; app()",
+            "floor-meeting",
+            "--kind",
+            kind,
+            "--config",
+            str(self.config_path),
+            "--db",
+            str(db),
+            "--provider",
+            "anthropic",
+        ]
+        if reason:
+            cmd += ["--reason", reason]
+        self.spawn(cmd)
+        log.info("floor meeting started (%s)", kind)
+        return True
+
+    def _meeting_watch_job(self) -> None:
+        """Once a minute: fail a meeting that got stuck, ask for one when the Head trader's last
+        three trades all lost (once per losing streak), and start the meeting somebody asked
+        for."""
+        from goldtrader.brain.floor import ask_after_losses
+        from goldtrader.brain.meeting import fail_stuck
+
+        c, now = self.repo.c, self.clock_ms()
+        try:
+            running = fail_stuck(c, now)
+            # asked for before a meeting that has since started: that meeting was the answer
+            c.execute(
+                "UPDATE meeting_requests SET status='taken' WHERE status='queued' "
+                "AND created_ms < (SELECT COALESCE(MAX(started_ms), 0) FROM meetings)"
+            )
+            ask_after_losses(c, now)
+            row = c.execute(
+                "SELECT id, reason FROM meeting_requests WHERE status='queued' ORDER BY id LIMIT 1"
+            ).fetchone()
+        except Exception:  # noqa: BLE001 - an older database without these tables
+            return
+        if row is None or running:
+            return
+        if self.provider_name != "anthropic":
+            # nothing can hold it: do not leave it queued for ever
+            c.execute("UPDATE meeting_requests SET status='taken' WHERE status='queued'")
+            return
+        if self._start_meeting("called", str(row[1] or "")):
+            c.execute("UPDATE meeting_requests SET status='taken' WHERE id=?", (row[0],))
 
     def _dashboard_commands_job(self, conn=None) -> None:
         """Owner commands confirmed on the dashboard (D-083): pause, resume, kill, close a position,

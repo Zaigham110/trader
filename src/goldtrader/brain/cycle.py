@@ -35,6 +35,7 @@ from goldtrader.bots.registry import BotRegistry
 from goldtrader.bots.review import attribution
 from goldtrader.bots.risk_advisor import RiskBudget, hard_rules
 from goldtrader.bots.strategy import atr_bounds
+from goldtrader.brain.floor import guidance_line
 from goldtrader.brain.gates import GateInput, gate_entry
 from goldtrader.config.schema import StrategyConfig
 from goldtrader.contracts import GatewayState, Intent, IntentResult, StrategyProposal
@@ -594,5 +595,6 @@ class DecisionCycle:
             news_events=list(self.news_fn()),
             trade=dict(trade),
             attribution=attr,
+            guidance=guidance_line(self.c, "review"),
         )
         return self.registry.run("review", ctx)

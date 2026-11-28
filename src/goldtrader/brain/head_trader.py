@@ -22,6 +22,13 @@ from typing import Any, Literal
 import numpy as np
 from pydantic import Field
 
+from goldtrader.brain.floor import (
+    ASKS_PER_DAY,
+    MAX_NOTES,
+    last_meeting_lines,
+    queue_question,
+    request_meeting,
+)
 from goldtrader.brain.gates import GateInput, gate_entry
 from goldtrader.config.schema import StrategyConfig
 from goldtrader.contracts import GatewayState, Strict, StrategyProposal
@@ -42,11 +49,10 @@ AGENT = "head_trader"
 BUNDLE = "head_trader"
 FRAME_DAYS = 150
 TIMEFRAMES = (5, 15, 60, 240, 1440)
-MAX_NOTES = 30
 
 PROMPT = register(
     "head_trader.system",
-    2,
+    4,
     "You are the Head trader of a gold (XAUUSD) trading desk on an Exness MT5 demo account. "
     "You decide. No rule hands you a signal: you look at the market yourself, form a view, and "
     "enter, exit, move a stop or wait on your own judgement. You answer for the result: every "
@@ -64,6 +70,16 @@ PROMPT = register(
     "when a trade taught you something, a skill when you have a setup you can describe exactly "
     "(when it applies, entry, stop, target, what cancels it). Retire notes that proved wrong. "
     "Judge yourself on your own record, not on how sure you feel.\n"
+    "- Have ideas tested. With ask_researcher you can ask the Researcher to test a setup on years "
+    "of price history (for example: does buying a pullback to the 1-hour average in an uptrend "
+    "work?). An answer takes up to an hour and is shown to you at a later wake, so ask and carry "
+    "on. A tested skill has numbers behind it, on history and on years no rule was tuned on; a "
+    "note of kind skill that you wrote yourself does not. Retire a tested skill that stops "
+    "working with retire_skill.\n"
+    "- A floor meeting is held each evening. The Coach scores every agent on the measured "
+    "facts, you included, and what you decide there is shown to you at each wake under 'From "
+    "the last floor meeting'. If something is going wrong and cannot wait for the evening, "
+    "call one with call_meeting.\n"
     "- Waiting is a decision. Most of the time there is nothing worth the spread. One good trade "
     "is worth more than five weak ones. Costs are real: the spread is paid on every trade.\n\n"
     "Orders:\n"
@@ -471,6 +487,9 @@ class HeadTrader:
             f"Open position: {json.dumps(pos) if pos else 'none'}\n\n"
             f"Your alarms:\n{self._alarm_lines()}\n\n"
             f"Your notes:\n{self._note_lines()}\n\n"
+            f"Researcher's answers:\n{self._research_lines()}\n\n"
+            f"Tested skills:\n{self._skill_lines()}\n\n"
+            f"From the last floor meeting:\n{last_meeting_lines(self.c, AGENT)}\n\n"
             f"Your last decisions:\n" + "\n".join(decisions) + "\n\n"
             f"Your record: {json.dumps(self._record())}\n\n"
             "Look with the tools, then return the decision JSON."
@@ -493,10 +512,54 @@ class HeadTrader:
 
     def _note_lines(self) -> str:
         rows = self.c.execute(
-            "SELECT id, kind, text FROM agent_notes WHERE agent=? AND active=1 ORDER BY id DESC LIMIT ?",
+            "SELECT id, kind, text FROM agent_notes WHERE agent=? AND active=1 "
+            "ORDER BY (kind='plan' AND text LIKE 'Meeting plan: %') DESC, id DESC LIMIT ?",
             (AGENT, MAX_NOTES),
         ).fetchall()
         return "\n".join(f"- #{r[0]} [{r[1]}] {r[2]}" for r in rows) or "- none yet"
+
+    def _research_lines(self) -> str:
+        try:
+            rows = self.c.execute(
+                "SELECT id, question, status, answer FROM research_requests ORDER BY id DESC LIMIT 3"
+            ).fetchall()
+        except Exception:  # noqa: BLE001 - an older database without the table
+            return "- none yet"
+        lines = []
+        for r in rows:
+            answer = " ".join(str(r[3]).split())[:400] if r[3] else "no answer yet"
+            lines.append(f"- #{r[0]} [{r[2]}] you asked: {str(r[1])[:200]} -> {answer}")
+        return "\n".join(lines) or "- none yet"
+
+    def _skill_lines(self) -> str:
+        try:
+            rows = self.c.execute(
+                "SELECT id, name, text, evidence_json FROM skills WHERE status='tested' "
+                "ORDER BY id DESC LIMIT 12"
+            ).fetchall()
+        except Exception:  # noqa: BLE001 - an older database without the table
+            return "- none yet"
+
+        def numbers(label: str, e: Any) -> str:
+            if not isinstance(e, dict):
+                return f"{label}: no numbers"
+            return (
+                f"{label}: {int(e.get('n') or 0)} trades, mean {float(e.get('mean_r') or 0):+.2f} R, "
+                f"net {float(e.get('net_usd') or 0):+.0f} USD"
+            )
+
+        lines = []
+        for r in rows:
+            try:
+                ev = json.loads(r[3]) if r[3] else {}
+            except ValueError:
+                ev = {}
+            ev = ev if isinstance(ev, dict) else {}
+            lines.append(
+                f"- #{r[0]} {r[1]}: {r[2]} ({numbers('discovery years', ev.get('discovery'))}; "
+                f"{numbers('unseen years', ev.get('unseen'))})"
+            )
+        return "\n".join(lines) or "- none yet"
 
     def _record(self) -> dict[str, Any]:
         n, wins, net, sum_r = self.c.execute(
@@ -593,6 +656,28 @@ class HeadTrader:
                 _obj({"id": {"type": "integer"}}),
                 self.retire_note,
             ),
+            (
+                "ask_researcher",
+                "Ask the Researcher to test a setup or a question on years of price history. "
+                "Describe it in words: when it applies, the entry, roughly the stop and target. "
+                f"The answer comes at a later wake (up to an hour). At most {ASKS_PER_DAY} "
+                "questions a day.",
+                _obj({"question": {"type": "string", "minLength": 15, "maxLength": 600}}),
+                self.ask_researcher,
+            ),
+            (
+                "retire_skill",
+                "Retire one of the tested skills by its number (it stopped working).",
+                _obj({"id": {"type": "integer"}}),
+                self.retire_skill,
+            ),
+            (
+                "call_meeting",
+                "Call a floor meeting now instead of waiting for the evening one: every desk "
+                "reports, the Coach scores, you decide. Say why. At most one in 12 hours.",
+                _obj({"reason": text}),
+                self.call_meeting,
+            ),
         ]
         return [Tool(ToolSpec(n, d, schema), self._aloud(n, h)) for n, d, schema, h in specs]
 
@@ -646,6 +731,16 @@ class HeadTrader:
             return "note", f"Wrote a {a['kind']} for later: {a['text']}"
         if name == "retire_note":
             return "note", f"Retired note #{a['id']}"
+        if name == "ask_researcher":
+            if not ok:
+                return "note", f"Wanted to ask the Researcher but was refused: {out.get('error')}"
+            return "note", f"Asked the Researcher: {a['question']}"
+        if name == "call_meeting":
+            if not ok:
+                return "note", f"Wanted a floor meeting but was refused: {out.get('error')}"
+            return "note", f"Called a floor meeting: {a['reason']}"
+        if name == "retire_skill":
+            return "note", f"Retired tested skill #{a['id']}"
         return "look", name
 
     def say(self, kind: str, text: str, value: float | None = None) -> None:
@@ -843,4 +938,25 @@ class HeadTrader:
             "UPDATE agent_notes SET active=0 WHERE id=? AND agent=? AND active=1",
             (int(a["id"]), AGENT),
         )
+        return {"status": "retired" if cur.rowcount else "not_found"}
+
+    def ask_researcher(self, a: dict[str, Any]) -> dict[str, Any]:
+        out = queue_question(self.c, self.clock_ms(), AGENT, a["question"])
+        if out["status"] == "asked":
+            out["note"] = "the answer is shown to you at a later wake, in up to an hour"
+        return out
+
+    def call_meeting(self, a: dict[str, Any]) -> dict[str, Any]:
+        out = request_meeting(self.c, self.clock_ms(), AGENT, a["reason"])
+        if out["status"] == "asked":
+            out["note"] = "the meeting is held within a few minutes; you chair it there"
+        return out
+
+    def retire_skill(self, a: dict[str, Any]) -> dict[str, Any]:
+        try:
+            cur = self.c.execute(
+                "UPDATE skills SET status='retired' WHERE id=? AND status='tested'", (int(a["id"]),)
+            )
+        except Exception:  # noqa: BLE001 - an older database without the table
+            return {"status": "not_found"}
         return {"status": "retired" if cur.rowcount else "not_found"}

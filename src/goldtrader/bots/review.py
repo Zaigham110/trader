@@ -155,7 +155,8 @@ def build_review_messages(ctx: BotContext) -> list[dict[str, Any]]:
         + "\n\n"
         f"Cited news events:\n{bullet_list(ctx.news_events, max_items=10)}\n\n"
         f"Prior lessons (do not repeat):\n{bullet_list(ctx.lessons, max_items=20)}\n\n"
-        "Return the PostMortem JSON."
+        + (f"{ctx.guidance}\n\n" if ctx.guidance else "")
+        + "Return the PostMortem JSON."
     )
     return [{"role": "user", "content": text}]
 

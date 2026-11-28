@@ -200,7 +200,8 @@ def research_spec(cfg: Any, *, search_memory: SearchMemory | None = None) -> Age
         text = (
             f"Now: {ctx.now_ms} ms epoch. Input ids: {ids}.\n\n"
             f"Current features:\n{features_table(ctx.features)}\n\n"
-            f"{wrap_untrusted(ctx.news_items)}\n\n"
+            + (f"{ctx.guidance}\n\n" if ctx.guidance else "")
+            + f"{wrap_untrusted(ctx.news_items)}\n\n"
             "Classify every item. Output the NewsExtraction JSON only."
         )
         return [{"role": "user", "content": text}]

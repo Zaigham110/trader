@@ -55,7 +55,7 @@
       <div class="meeting" id="meeting">
         <div class="mt-table"></div>
         <i class="mt-chair c1"></i><i class="mt-chair c2"></i><i class="mt-chair c3"></i><i class="mt-chair c4"></i>
-        <span class="mt-label">Meeting table<small>floor meetings start when the Coach is hired</small></span>
+        <span class="mt-label"><span id="mt-title">Meeting table</span><small id="mt-sub">no meeting held yet</small></span>
       </div>
       <div class="door" id="door"><div class="door-leaf"></div><span>Broker</span></div>
       <div class="shelf" id="shelf"><i></i><i></i><i></i><span>Notebook</span></div>
@@ -82,6 +82,8 @@
       <div class="panel-head"><h2 id="who-name">Click anyone in the office</h2><span class="count" id="who-when"></span></div>
       <p class="who-role" id="who-role">Each desk is one member of the team. Click a desk to see what they do and what they did last.</p>
       <p class="who-last" id="who-last"></p>
+      <p class="who-last" id="who-score"></p>
+      <p class="who-last" id="who-guide"></p>
     </article>
   </section>
 
@@ -100,6 +102,10 @@
       <div class="notes" id="notes"></div>
     </div>
     <div class="panel">
+      <div class="panel-head"><h2>Floor meetings</h2><span class="count" id="mtg-n"></span></div>
+      <div class="meetings" id="meetings"></div>
+    </div>
+    <div class="panel">
       <div class="panel-head"><h2>Last closed trades</h2></div>
       <div class="trades" id="trades"></div>
     </div>
@@ -109,7 +115,7 @@
     <div class="panel log-panel">
       <div class="panel-head"><h2>Floor log</h2><span class="count" id="log-n"></span></div>
       <ol class="feed" id="feed" aria-live="polite"></ol>
-      <p class="empty" id="feed-empty">Nothing yet. Each thing the Head trader does appears here as it happens.</p>
+      <p class="empty" id="feed-empty">Nothing yet. Each thing the Head trader or the Researcher does appears here as it happens.</p>
     </div>
   </aside>
 </main>

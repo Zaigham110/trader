@@ -2050,6 +2050,156 @@ def lab_run(
     typer.echo(json.dumps(summary, indent=2, default=str))
 
 
+@app.command("researcher-run")
+def researcher_run(
+    config: Path = typer.Option(Path("config/demo.yaml")),
+    db: Path = typer.Option(Path("state/demo.sqlite")),
+    history: Path = typer.Option(Path("state/research_history.sqlite")),
+    unseen: Path = typer.Option(
+        Path("state/research_history_old.sqlite"),
+        help="Older history (2021 to 2023) no rule was tuned on; may be absent",
+    ),
+    provider: str = typer.Option("anthropic", help="anthropic | fake"),
+) -> None:
+    """Answer the questions the Head trader asked the Researcher (step 2 of D-098): test each on
+    stored history, write the answer, keep a rule that holds as a tested skill. Handles the queued
+    requests, at most two, and exits. Reads prices only; it cannot place an order."""
+    import time as _time
+
+    from goldtrader.brain import researcher as rs
+    from goldtrader.llm.store import LLMStore
+    from goldtrader.research import runner
+
+    try:  # long backtests must not slow the gateway down: run below normal priority
+        import ctypes
+
+        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        k32.SetPriorityClass(k32.GetCurrentProcess(), 0x00004000)  # BELOW_NORMAL
+    except Exception:  # noqa: BLE001 - not Windows, or not allowed: run at normal priority
+        pass
+    if provider not in ("anthropic", "fake"):
+        typer.echo("provider: anthropic | fake", err=True)
+        raise typer.Exit(code=2)
+    cfg = _load(config)
+    conn = connect(db)
+    migrate(conn)
+
+    def build_lab():
+        hist = connect(history)
+        migrate(hist)
+        added = runner.sync_bars(hist, str(db))
+        hist.close()
+        typer.echo(f"researcher: {added} new bars added to the research history; loading it")
+        return runner.build_lab(str(history), str(db), str(config))
+
+    def build_provider():
+        if provider == "fake":  # for tests: nothing is scripted, so every run fails
+            from goldtrader.llm.fake import FakeProvider
+
+            return FakeProvider()
+        from goldtrader.llm.anthropic_provider import AnthropicProvider
+
+        return AnthropicProvider(cfg.llm)
+
+    rs.run_queue(
+        cfg,
+        conn,
+        LLMStore(conn),
+        build_lab=build_lab,
+        build_provider=build_provider,
+        build_unseen=lambda: rs.load_unseen(unseen, cfg),
+        clock_ms=lambda: int(_time.time() * 1000),
+        log_line=lambda m: typer.echo(f"researcher: {m}"),
+    )
+
+
+@app.command("floor-meeting")
+def floor_meeting(
+    kind: str = typer.Option("daily", help="daily | weekly | called"),
+    config: Path = typer.Option(Path("config/demo.yaml")),
+    db: Path = typer.Option(Path("state/demo.sqlite")),
+    provider: str = typer.Option("anthropic", help="anthropic | fake"),
+    reason: str = typer.Option("", help="Why the meeting was called"),
+    gateway_url: str = typer.Option(
+        "http://127.0.0.1:8750", help="Where to read the account numbers; empty to skip"
+    ),
+    logs: str = typer.Option(
+        "", help="Folder with the processes' exit logs (default: the config's state folder)"
+    ),
+) -> None:
+    """Hold one floor meeting (step 3 of D-098): every desk reports, the Coach scores each agent
+    on measured facts, the Head trader decides. Writes notes, guidance and research questions
+    only; it cannot place an order or change a limit."""
+    import time as _time
+
+    from goldtrader.brain import meeting as mt
+    from goldtrader.llm.store import LLMStore
+
+    if provider not in ("anthropic", "fake") or kind not in mt.KINDS:
+        typer.echo("provider: anthropic | fake; kind: daily | weekly | called", err=True)
+        raise typer.Exit(code=2)
+    clock = lambda: int(_time.time() * 1000)  # noqa: E731
+    conn = connect(db)
+    migrate(conn)
+    try:
+        cfg = _load(config)
+        account = None
+        if gateway_url:
+            try:  # the meeting is held without the account numbers when the gateway is not there
+                from goldtrader.gateway.api import GatewayClient
+                from goldtrader.secrets import get_secret
+
+                token = get_secret(_sname(cfg, "GATEWAY_TOKEN"), required=False)
+                tok_file = Path(cfg.data.db_dir) / "gateway.token"
+                if token is None and tok_file.exists():
+                    token = tok_file.read_text().strip()
+                st = GatewayClient(gateway_url, token, timeout_s=3.0).state() if token else None
+                if st is not None:
+                    account = {
+                        "equity": st.equity,
+                        "day_pnl": st.day_pnl,
+                        "week_pnl": st.week_pnl,
+                        "losses_in_a_row": st.consecutive_losses,
+                        "open_positions": st.positions or [],
+                    }
+            except Exception as e:  # noqa: BLE001
+                typer.echo(f"floor-meeting: no account numbers ({type(e).__name__})", err=True)
+        if provider == "fake":  # for tests: nothing is scripted, so every model step falls back
+            from goldtrader.llm.fake import FakeProvider
+
+            model: object = FakeProvider()
+        else:
+            from goldtrader.llm.anthropic_provider import AnthropicProvider
+
+            model = AnthropicProvider(cfg.llm)
+        mid = mt.run_meeting(
+            cfg,
+            conn,
+            model,
+            LLMStore(conn),
+            clock,
+            kind=kind,
+            reason=reason,
+            account=account,
+            exit_log_dir=logs or cfg.data.db_dir,
+        )
+    except (Exception, SystemExit, typer.Exit) as e:  # noqa: BLE001
+        # it could not even begin (config, provider): still on the record, and the owner is told
+        detail = (
+            "the config could not be read"
+            if isinstance(e, (typer.Exit, SystemExit))
+            else f"{type(e).__name__}: {e}"
+        )
+        why = f"it could not start ({detail})"
+        mid = mt.record_failed_start(conn, clock(), kind, reason, why)
+        typer.echo(f"floor-meeting: {why}", err=True)
+        raise typer.Exit(code=1) from None
+    row = conn.execute(
+        "SELECT status, summary, cost_usd FROM meetings WHERE id=?", (mid,)
+    ).fetchone()
+    typer.echo(f"floor-meeting {mid} ({kind}): {row[0]}: {row[1]} (cost {row[2]:.4f} USD)")
+
+
 @app.command("lab-status")
 def lab_status(db: Path = typer.Option(Path("state/demo.sqlite")), top: int = 12) -> None:
     """The research lab's funnel and the rules that got furthest."""

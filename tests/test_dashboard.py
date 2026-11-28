@@ -748,9 +748,16 @@ def test_the_trading_floor_page_and_its_live_data(tmp_path):
         assert [a["value"] for a in head["alarms"]] == [4010.0]
         assert [n["kind"] for n in head["notes"]] == ["plan"]
         assert [a["kind"] for a in d["activity"]] == ["wake", "look", "sleep"]
-        assert {x["key"] for x in d["desks"]} >= {"research", "review", "chat"}
-        assert {x["name"] for x in d["next_hires"]} == {"Researcher", "Coach"}
-        assert [x["key"] for x in d["stood_down"]] == ["strategy", "risk_advisor"]
+        assert {x["key"] for x in d["desks"]} >= {"research", "review", "chat", "researcher"}
+        assert d["next_hires"] == []  # everyone planned has been hired
+        assert d["skills"] == [] and d["research"] == []
+        assert [x["key"] for x in d["stood_down"]] == [
+            "strategy",
+            "risk_advisor",
+            "nightly_review",
+            "strategy_ideas",
+        ]
+        assert not {"nightly_review", "strategy_ideas"} & {x["key"] for x in d["desks"]}
         # only what is new since the last line the page has
         last = d["activity"][-1]["id"]
         assert json.loads(_get(srv.port, f"/api/floor?after={last}")[2])["activity"] == []
@@ -758,3 +765,241 @@ def test_the_trading_floor_page_and_its_live_data(tmp_path):
         assert [a["kind"] for a in newer] == ["sleep"]
     finally:
         srv.stop()
+
+
+def test_the_floor_shows_the_researcher_its_answers_and_the_tested_skills(tmp_path):
+    """Step 2 of D-098: the Researcher has a desk; tested skills come with their numbers."""
+    path = _db(tmp_path)
+    conn = connect(path)
+    evidence = {
+        "discovery": {"n": 1077, "mean_r": 0.12, "net_usd": 812.4, "days": 820, "periods": []},
+        "unseen": {"n": 640, "mean_r": 0.05, "net_usd": 310.0, "holds": True},
+    }
+    for name, status in (("Pullback with the 1-hour trend", "tested"), ("Old", "retired")):
+        conn.execute(
+            "INSERT INTO skills(created_ms, request_id, name, text, spec_json, evidence_json, "
+            "status) VALUES (?, 1, ?, 'Buy the pullback; stop 4 x ATR.', '{}', ?, ?)",
+            (NOW, name, json.dumps(evidence), status),
+        )
+    for i in range(6):
+        conn.execute(
+            "INSERT INTO research_requests(created_ms, asked_by, question, status, started_ms, "
+            "finished_ms, answer) VALUES (?, 'head_trader', ?, 'done', ?, ?, ?)",
+            (NOW - 9_000_000 + i, f"Question {i}?", NOW - 8_000_000, NOW - 7_000_000, f"No {i}."),
+        )
+    conn.execute(
+        "INSERT INTO agent_activity(at_ms, agent, kind, text) VALUES (?, 'researcher', 'wake', ?)",
+        (NOW - 1000, "Researcher took the question: Question 5?"),
+    )
+    srv = DashboardServer(path, Gateway(), port=0, clock_ms=lambda: NOW)
+    srv.start()
+    try:
+        d = json.loads(_get(srv.port, "/api/floor")[2])
+        (skill,) = d["skills"]
+        assert skill["id"] == 1 and skill["name"] == "Pullback with the 1-hour trend"
+        assert skill["text"].startswith("Buy the pullback") and skill["created_ms"] == NOW
+        assert skill["discovery"] == {"n": 1077, "mean_r": 0.12, "net": 812.4, "days": 820}
+        assert skill["unseen"] == {"n": 640, "mean_r": 0.05, "net": 310.0, "days": None}
+        assert "evidence_json" not in skill
+        assert [r["id"] for r in d["research"]] == [6, 5, 4, 3, 2]  # the last five, newest first
+        first = d["research"][0]
+        assert (first["question"], first["status"], first["answer"]) == (
+            "Question 5?",
+            "done",
+            "No 5.",
+        )
+        assert (
+            first["finished_ms"] == NOW - 7_000_000 and first["created_ms"] == NOW - 9_000_000 + 5
+        )
+        assert d["activity"][-1]["agent"] == "researcher"
+        desk = next(x for x in d["desks"] if x["key"] == "researcher")
+        assert desk["name"] == "Researcher" and not desk["working"] and desk["text"] == "No 5."
+        # while a question is being worked on, the desk is at work for all of it (up to two hours)
+        conn.execute(
+            "INSERT INTO research_requests(created_ms, asked_by, question, status, started_ms) "
+            "VALUES (?, 'head_trader', 'Does a London breakout work?', 'running', ?)",
+            (NOW - 50 * 60_000, NOW - 45 * 60_000),
+        )
+        desk = next(
+            x
+            for x in json.loads(_get(srv.port, "/api/floor")[2])["desks"]
+            if x["key"] == "researcher"
+        )
+        assert desk["working"] and desk["text"] == "Testing: Does a London breakout work?"
+        conn.execute(
+            "UPDATE research_requests SET started_ms=? WHERE status='running'",
+            (NOW - 3 * 3_600_000,),
+        )
+        desk = next(
+            x
+            for x in json.loads(_get(srv.port, "/api/floor")[2])["desks"]
+            if x["key"] == "researcher"
+        )
+        assert not desk["working"]
+        # its one run lasts up to an hour: after 30 minutes it is still at work on the agents
+        # page, where any other agent's unfinished run of that age counts as abandoned
+        for run_id, agent in (("rs1", "researcher"), ("rv1", "review")):
+            conn.execute(
+                "INSERT INTO agent_runs(run_id, agent, started_ms, status) VALUES (?, ?, ?, 'running')",
+                (run_id, agent, NOW - 30 * 60_000),
+            )
+        cards = {a["key"]: a for a in json.loads(_get(srv.port, "/api/snapshot")[2])["agents"]}
+        assert cards["researcher"]["running"] and not cards["review"]["running"]
+        live = {r["run_id"]: r for r in json.loads(_get(srv.port, "/api/live")[2])["runs"]}
+        assert live["rs1"]["running"] and "rv1" not in live
+        conn.execute(
+            "UPDATE agent_runs SET started_ms=? WHERE run_id='rs1'", (NOW - 3 * 3_600_000,)
+        )
+        cards = {a["key"]: a for a in json.loads(_get(srv.port, "/api/snapshot")[2])["agents"]}
+        assert not cards["researcher"]["running"]
+        assert "rs1" not in {
+            r["run_id"] for r in json.loads(_get(srv.port, "/api/live")[2])["runs"]
+        }
+        # an older database without the Researcher's tables still gives the page its data
+        conn.execute("DROP TABLE skills")
+        conn.execute("DROP TABLE research_requests")
+        d = json.loads(_get(srv.port, "/api/floor")[2])
+        assert d["skills"] == [] and d["research"] == []
+    finally:
+        srv.stop()
+        conn.close()
+
+
+def test_the_floor_shows_the_meeting_in_progress_the_last_meetings_and_the_guidance(tmp_path):
+    """Step 3 of D-098: the Coach has a desk; meetings, scores and guidance are on the page."""
+    path = _db(tmp_path)
+    conn = connect(path)
+    minutes = {
+        "pack": {"agents": {"head_trader": {"runs": 2}}},
+        "reports": [
+            {"agent": "researcher", "said": "Took two questions.", "suggestion": "One at a time."}
+        ],
+        "scores": [{"agent": "head_trader", "score": 3, "why": "Too few trades to judge."}],
+        "decisions": {
+            "plan": "Trade the London session only.",
+            "guidance": [
+                {"agent": "researcher", "text": "Stop early."},
+                {"agent": "chat", "text": "Cannot be guided."},
+            ],
+            "questions": ["Does the first pullback after the London open work?", "And a second?"],
+            "retire_notes": [4],
+            "summary": "Quiet day.",
+        },
+        "applied": {
+            "guidance": ["researcher"],
+            "ignored_guidance": ["chat"],
+            "questions": [
+                {"status": "asked", "id": 3},
+                {"status": "refused", "error": "2 questions are still waiting"},
+            ],
+            "notes_retired": 1,
+            "skills_retired": 0,
+        },
+    }
+    for i in range(6):
+        conn.execute(
+            "INSERT INTO meetings(started_ms, finished_ms, kind, reason, status, summary, "
+            "minutes_json, cost_usd) VALUES (?, ?, 'daily', '', 'done', ?, ?, 0.12)",
+            (NOW - (10 - i) * 3_600_000, NOW - (10 - i) * 3_600_000 + 60_000, f"Summary {i}.",
+             json.dumps(minutes)),
+        )  # fmt: skip
+    conn.execute(
+        "INSERT INTO meetings(started_ms, finished_ms, kind, reason, status, summary) VALUES "
+        "(?, ?, 'called', 'three losses in a row', 'failed', 'The meeting did not finish.')",
+        (NOW - 3_600_000, NOW - 1_800_000),
+    )
+    conn.execute(  # decided, but the decisions could not be written: nothing was applied
+        "UPDATE meetings SET minutes_json=? WHERE id=7",
+        (json.dumps({"reports": [], "decisions": minutes["decisions"]}),),
+    )
+    for agent, text, active in (("researcher", "Old.", 0), ("researcher", "Stop early.", 1)):
+        conn.execute(
+            "INSERT INTO agent_guidance(created_ms, meeting_id, agent, text, active) "
+            "VALUES (?, 6, ?, ?, ?)",
+            (NOW, agent, text, active),
+        )
+    for score in (2, 3):
+        conn.execute(
+            "INSERT INTO agent_scores(meeting_id, at_ms, agent, score, why) VALUES "
+            "(6, ?, 'head_trader', ?, 'Too few trades to judge.')",
+            (NOW, score),
+        )
+    conn.execute(
+        "INSERT INTO agent_activity(at_ms, agent, kind, text) VALUES (?, 'coach', 'meeting', ?)",
+        (NOW - 1000, "A quiet day."),
+    )
+    srv = DashboardServer(path, Gateway(), port=0, clock_ms=lambda: NOW)
+    srv.start()
+    try:
+        d = json.loads(_get(srv.port, "/api/floor")[2])
+        assert d["meeting"] == {"running": False, "id": None, "kind": None, "started_ms": None}
+        assert [m["id"] for m in d["meetings"]] == [7, 6, 5, 4, 3]  # the last five, newest first
+        failed, last = d["meetings"][0], d["meetings"][1]
+        assert (failed["status"], failed["kind"], failed["reason"]) == (
+            "failed",
+            "called",
+            "three losses in a row",
+        )
+        assert failed["reports"] == [] and failed["scores"] == []
+        assert failed["summary"] == "The meeting did not finish." and d["meetings_held"] == 7
+        assert failed["decisions"]["plan"] and not failed["decisions"]["applied"]
+        assert not any(g["applied"] for g in failed["decisions"]["guidance"])
+        assert not any(q["asked"] for q in failed["decisions"]["questions"])
+        assert (last["summary"], last["cost_usd"], last["status"]) == ("Summary 5.", 0.12, "done")
+        assert last["finished_ms"] == last["started_ms"] + 60_000
+        assert last["reports"] == minutes["reports"] and last["scores"] == minutes["scores"]
+        assert last["decisions"] == {
+            "plan": "Trade the London session only.",
+            "applied": True,
+            "guidance": [
+                {"agent": "researcher", "text": "Stop early.", "applied": True},
+                {"agent": "chat", "text": "Cannot be guided.", "applied": False},
+            ],
+            "questions": [
+                {
+                    "text": "Does the first pullback after the London open work?",
+                    "asked": True,
+                    "why": None,
+                },
+                {"text": "And a second?", "asked": False, "why": "2 questions are still waiting"},
+            ],
+            "notes_retired": 1,
+            "skills_retired": 0,
+        }
+        assert "minutes_json" not in last and "pack" not in last  # the page gets the small part
+        assert d["guidance"] == {"researcher": {"text": "Stop early.", "created_ms": NOW}}
+        assert d["scores"]["head_trader"]["score"] == 3  # the latest score of each agent
+        assert d["next_hires"] == []
+        desk = next(x for x in d["desks"] if x["key"] == "coach")
+        assert desk["name"] == "Coach" and not desk["working"]
+        assert d["activity"][-1]["agent"] == "coach" and d["activity"][-1]["kind"] == "meeting"
+        assert "coach" in {
+            a["key"] for a in json.loads(_get(srv.port, "/api/snapshot")[2])["agents"]
+        }
+        # a meeting in progress; one that has been 'running' for over half an hour is not
+        conn.execute(
+            "INSERT INTO meetings(started_ms, kind) VALUES (?, 'weekly')", (NOW - 120_000,)
+        )
+        d = json.loads(_get(srv.port, "/api/floor")[2])
+        assert d["meeting"] == {
+            "running": True,
+            "id": 8,
+            "kind": "weekly",
+            "started_ms": NOW - 120_000,
+        }
+        assert [m["id"] for m in d["meetings"]][0] == 7  # a running one is not among the finished
+        conn.execute("UPDATE meetings SET started_ms=? WHERE id=8", (NOW - 31 * 60_000,))
+        assert not json.loads(_get(srv.port, "/api/floor")[2])["meeting"]["running"]
+        # the page has what it needs to show them
+        js = _get(srv.port, "/floor.js")[2]
+        assert b'"coach", 1125, 198' in js and b"next-Coach" not in js and b"d.meeting" in js
+        html = _get(srv.port, "/floor")[2]
+        assert b'id="meetings"' in html and b'id="who-score"' in html and b'id="mt-sub"' in html
+        # an older database without the meeting tables still gives the page its data
+        for table in ("meetings", "agent_guidance", "agent_scores"):
+            conn.execute(f"DROP TABLE {table}")
+        d = json.loads(_get(srv.port, "/api/floor")[2])
+        assert d["meetings"] == [] and d["guidance"] == {} and not d["meeting"]["running"]
+    finally:
+        srv.stop()
+        conn.close()
