@@ -80,6 +80,64 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
+def _pid_started_ms_windows(pid: int) -> int | None:  # pragma: no cover - not executed on Linux CI
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        created, exited, kern, user = (wintypes.FILETIME() for _ in range(4))
+        ok = kernel32.GetProcessTimes(
+            handle,
+            ctypes.byref(created),
+            ctypes.byref(exited),
+            ctypes.byref(kern),
+            ctypes.byref(user),
+        )
+        if not ok:
+            return None
+        ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime  # 100 ns since 1601
+        return ticks // 10_000 - 11_644_473_600_000
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def pid_started_ms(pid: int) -> int | None:
+    """When the process ``pid`` started (Unix ms), or ``None`` when it cannot be told."""
+    if pid <= 0 or sys.platform != "win32":
+        return None
+    try:  # pragma: no cover
+        return _pid_started_ms_windows(pid)
+    except Exception:  # pragma: no cover
+        return None
+
+
+#: A holder started this long after its lock was written is another process: the number was reused.
+REUSE_MARGIN_MS = 5_000
+
+
+def _holder_alive(path: Path, pid: int) -> bool:
+    """True when the process that wrote the lock is still running.
+
+    A PID alone is not enough. Found 2026-11-29: the PC was shut down with the brain running, and
+    after the restart Windows gave the brain's old number to a touchpad helper; the lock looked
+    held by a live process and the brain refused to start. A process always starts before it
+    writes its lock, so a holder that started after the lock was written is someone else.
+    """
+    if not pid or not pid_alive(pid):
+        return False
+    data = _read_lock(path) or {}
+    acquired = data.get("acquired_ms")
+    started = pid_started_ms(pid)
+    if isinstance(acquired, int) and started is not None and started > acquired + REUSE_MARGIN_MS:
+        log.warning("lock %s names pid %s, now another process: stale", path, pid)
+        return False
+    return True
+
+
 def _read_lock(path: Path) -> Mapping[str, object] | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -144,7 +202,7 @@ def _check_conflicts(name: str, state_dir: Path, conflicts: Mapping[str, frozens
         pid = _holder_pid(other_path)
         if pid is None:
             continue
-        if pid and pid_alive(pid):
+        if _holder_alive(other_path, pid):
             raise LockHeld(other, pid, requested=name)
         log.warning("removing stale conflicting lock %s (pid %s dead)", other_path, pid)
         _unlink_quiet(other_path)
@@ -179,7 +237,7 @@ def acquire(
         _check_conflicts(name, state, conflicts)
         pid = _holder_pid(path)
         if pid is not None:
-            if pid and pid_alive(pid):
+            if _holder_alive(path, pid):
                 raise LockHeld(name, pid)
             log.warning("taking over stale lock %s (pid %s dead)", path, pid)
             _unlink_quiet(path)

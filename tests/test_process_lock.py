@@ -89,3 +89,40 @@ def test_pid_alive():
     assert not pid_alive(0)
     assert not pid_alive(-1)
     assert not pid_alive(_dead_pid())
+
+
+def test_a_lock_whose_number_was_reused_by_another_process_is_stale(tmp_path, monkeypatch):
+    """Found 2026-11-29: after a shutdown Windows gave the brain's old PID to another program."""
+    import json
+
+    from goldtrader.process import lock as L
+
+    path = lock_path("brain", tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"pid": 4242, "name": "brain", "acquired_ms": 1_000_000}))
+    monkeypatch.setattr(L, "pid_alive", lambda pid: True)
+
+    monkeypatch.setattr(L, "pid_started_ms", lambda pid: 999_000)  # started before the lock: it
+    with pytest.raises(LockHeld):
+        acquire("brain", tmp_path)
+
+    monkeypatch.setattr(L, "pid_started_ms", lambda pid: None)  # cannot tell: stays held
+    with pytest.raises(LockHeld):
+        acquire("brain", tmp_path)
+
+    monkeypatch.setattr(L, "pid_started_ms", lambda pid: 9_000_000)  # started hours later
+    with acquire("brain", tmp_path) as got:
+        assert got.pid == os.getpid()
+
+
+def test_the_start_time_of_this_process_is_known_on_windows():
+    import sys
+    import time
+
+    from goldtrader.process.lock import pid_started_ms
+
+    started = pid_started_ms(os.getpid())
+    if sys.platform == "win32":
+        assert started is not None and 0 < time.time() * 1000 - started < 3_600_000
+    else:
+        assert started is None
