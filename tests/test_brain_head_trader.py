@@ -298,7 +298,7 @@ def test_it_can_ask_the_researcher_and_is_shown_the_answers_and_the_tested_skill
     assert said == [f"Asked the Researcher: {ask}"]
     told = fake.requests[0].messages[0]["content"]
     assert "Researcher's answers:\n- none yet" in told and "Tested skills:\n- none yet" in told
-    assert "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 4
+    assert "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 5
     # two waiting is the most; three in a day is the most
     assert head.ask_researcher({"question": "Does a London breakout work?"})["status"] == "asked"
     third = head.ask_researcher({"question": "Does fading a spike work?"})
@@ -421,3 +421,27 @@ def test_the_meeting_plan_is_always_the_first_of_its_notes():
     lines = head._note_lines().splitlines()
     assert len(lines) == 30 and lines[0] == "- #1 [plan] Meeting plan: London session only."
     assert lines[1] == "- #30 [lesson] Lesson number 28"
+
+
+def test_it_does_not_sleep_for_hours_in_an_open_market_and_is_told_the_spread_is_normal():
+    """Found 2026-11-30: it called the usual 20-pip spread wide and slept 2 to 4 hours a time."""
+    head, _gw, fake, conn, _clock = _head()
+    fake.script("standard", [{**WAIT, "next_check_minutes": 240}])
+    assert head.step(state()) is not None
+    assert head.next_check_ms == NOW + 45 * 60_000  # the cap, not the 4 hours it asked for
+    said = conn.execute("SELECT text FROM agent_activity WHERE kind='sleep'").fetchone()[0]
+    assert said == "Next look in 45 minutes"
+    told = fake.requests[0].messages[0]["content"]
+    assert "USD on your lot" in told and "it will not get lower by waiting" in told
+
+    # holding a position it may sleep as long as it says: its alarms and the stop watch it
+    head, _gw, fake, _conn, _clock = _head()
+    fake.script("standard", [{**WAIT, "next_check_minutes": 240}])
+    head.step(state(positions=[POSITION]))
+    assert head.next_check_ms == NOW + 240 * 60_000
+
+    # and the owner can change the cap
+    head, _gw, fake, _conn, _clock = _head(cfg=_cfg(max_sleep_open_minutes=20))
+    fake.script("standard", [{**WAIT, "next_check_minutes": 240}])
+    head.step(state())
+    assert head.next_check_ms == NOW + 20 * 60_000

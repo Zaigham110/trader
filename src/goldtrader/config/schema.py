@@ -158,6 +158,9 @@ class HeadTraderConfig(Frozen):
     check_minutes: int = Field(default=30, ge=5, le=240)  # when a run failed to say
     min_gap_s: int = Field(default=120, ge=30, le=3600)  # never woken more often than this
     max_runs_per_day: int = Field(default=60, ge=1, le=500)
+    # The longest it may sleep while the market is open for entries and it holds no position
+    # (found 2026-11-30: it slept 2 to 4 hours at a time and looked 4 times in a day).
+    max_sleep_open_minutes: int = Field(default=45, ge=5, le=240)
     max_cost_usd: float = Field(default=0.25, ge=0.01, le=5.0)  # one run
     timeout_s: int = Field(default=120, ge=20, le=600)
     max_alarms: int = Field(default=8, ge=1, le=50)

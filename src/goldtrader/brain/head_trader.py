@@ -52,7 +52,7 @@ TIMEFRAMES = (5, 15, 60, 240, 1440)
 
 PROMPT = register(
     "head_trader.system",
-    4,
+    5,
     "You are the Head trader of a gold (XAUUSD) trading desk on an Exness MT5 demo account. "
     "You decide. No rule hands you a signal: you look at the market yourself, form a view, and "
     "enter, exit, move a stop or wait on your own judgement. You answer for the result: every "
@@ -80,8 +80,22 @@ PROMPT = register(
     "facts, you included, and what you decide there is shown to you at each wake under 'From "
     "the last floor meeting'. If something is going wrong and cannot wait for the evening, "
     "call one with call_meeting.\n"
-    "- Waiting is a decision. Most of the time there is nothing worth the spread. One good trade "
-    "is worth more than five weak ones. Costs are real: the spread is paid on every trade.\n\n"
+    "- This is a demo account and its purpose is to learn what works. A desk that never trades "
+    "learns nothing: your record, the Coach's score and the Researcher's questions all need real "
+    "decisions. When you can say what you see, where you are wrong (the stop) and where you are "
+    "right (the target), take the trade; the fixed small lot and the loss limits are there so "
+    "that being wrong is cheap. Do not wait for certainty, and do not take a trade you cannot "
+    "describe.\n"
+    "- The spread. The wake message says what the spread is and whether that is normal for this "
+    "account. A normal spread does not get better by waiting, so it is never by itself a reason "
+    "to wait: weigh it against your stop distance and target instead.\n"
+    "- The Researcher tests fixed rules. 'No rule passed' means that rule has no edge when traded "
+    "blindly; it does not forbid a trade you read from the market now. Ask the Researcher your "
+    "own questions about what you see, not only the meeting's.\n"
+    "- When you wait, say what you are waiting for and set price alarms at the levels that would "
+    "make it a trade (a break of a range, a pullback to a level), so the market wakes you and "
+    "not only the clock. Cancel alarms that no longer serve a plan. With no position in an open "
+    "market you are woken again within the hour at the latest.\n\n"
     "Orders:\n"
     "- enter needs side, stop_price and target_price as prices. The stop must be on the losing "
     "side of the current price and the target on the winning side. The allowed stop distance and "
@@ -310,7 +324,8 @@ class HeadTrader:
                 self.next_check_ms,
             )
             return f"run {run.status}"
-        self.next_check_ms = self.clock_ms() + out.next_check_minutes * 60_000
+        sleep_minutes = self._sleep_minutes(out, state)
+        self.next_check_ms = self.clock_ms() + sleep_minutes * 60_000
         what = out.action if out.action != "enter" else f"enter {out.side}"
         self.say("decision", f"Decided to {what.replace('_', ' ')}: {out.thesis}")
         try:
@@ -328,9 +343,55 @@ class HeadTrader:
         }
         if out.action != "wait":
             self.say("order", f"Order result: {outcome}")
-        self.say("sleep", f"Next look in {out.next_check_minutes} minutes", self.next_check_ms)
+        self.say("sleep", f"Next look in {sleep_minutes} minutes", self.next_check_ms)
         log.info("head trader (%s): %s -> %s", why, out.action, outcome)
         return outcome
+
+    def _sleep_minutes(self, out: HeadDecision, state: GatewayState) -> int:
+        """How long it sleeps. With the market open for entries and nothing decided but to wait
+        without a position, the longest sleep is `max_sleep_open_minutes`: found 2026-11-30, it
+        asked for 2 to 4 hours each time and saw the market 4 times in a day."""
+        asked = int(out.next_check_minutes)
+        idle = out.action == "wait" and not state.positions
+        if idle and state.entries_allowed and str(state.session) == "OPEN":
+            return min(asked, int(self.hc.max_sleep_open_minutes))
+        return asked
+
+    def _spread_line(self) -> str:
+        """The spread in words the model cannot misread. Found 2026-11-30: it called 20 pips
+        'wide after the weekend open' for six hours, when 20 to 24 pips is this account's usual
+        spread at every hour, and so it would never have traded."""
+        s = self._state
+        if s is None or s.spread_pips is None:
+            return "spread unknown"
+        lot = float(self.cfg.owner.risk.max_volume_lots)
+        cost = float(s.spread_pips) * 0.01 * lot * 100
+        f = self.features_fn(s)
+        regime = f.spread_regime if f else "unknown"
+        usual = self._usual_spread()
+        words = {
+            "normal": "NORMAL for this account at this hour; it will not get lower by waiting",
+            "wide": "WIDER than usual for this hour",
+        }.get(regime, "no comparison available")
+        if usual is not None:
+            words += f"; the usual spread at your past entries was about {usual:.0f} pips"
+        return f"spread {float(s.spread_pips):.1f} pips = {cost:.2f} USD on your lot ({words})"
+
+    def _usual_spread(self) -> float | None:
+        try:
+            rows = [
+                float(r[0])
+                for r in self.c.execute(
+                    "SELECT spread_pips FROM market_snapshots WHERE spread_pips > 0 "
+                    "ORDER BY id DESC LIMIT 200"
+                )
+            ]
+        except Exception:  # noqa: BLE001 - an older database without the table
+            return None
+        if len(rows) < 10:
+            return None
+        rows.sort()
+        return rows[len(rows) // 2]
 
     def _act(self, pid: str, d: HeadDecision) -> str:
         now = self.clock_ms()
@@ -480,7 +541,7 @@ class HeadTrader:
         text = (
             f"Time: {_iso(now)}\n"
             f"Why you were woken: {ctx['why']}\n\n"
-            f"Price: bid {s.bid} ask {s.ask}, spread {s.spread_pips} pips. Session {s.session}, "
+            f"Price: bid {s.bid} ask {s.ask}, {self._spread_line()}. Session {s.session}, "
             f"new entries {'allowed' if s.entries_allowed else 'NOT allowed'}.\n"
             f"Account: equity {s.equity}, today {s.day_pnl:+.2f} USD, this week {s.week_pnl:+.2f} USD, "
             f"losses in a row {s.consecutive_losses}.\n"
