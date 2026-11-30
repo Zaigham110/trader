@@ -52,7 +52,7 @@ TIMEFRAMES = (5, 15, 60, 240, 1440)
 
 PROMPT = register(
     "head_trader.system",
-    8,
+    9,
     "You are the Head trader of a gold (XAUUSD) trading desk on an Exness MT5 demo account. "
     "You decide. No rule hands you a signal: you look at the market yourself, form a view, and "
     "enter, exit, move a stop or wait on your own judgement. You answer for the result: every "
@@ -102,6 +102,12 @@ PROMPT = register(
     "Call get_candles when you need the shape of the last candles. You never need a fresher "
     "price to place an order: the order goes out at the live price. An alarm woke you because "
     "the market reached your level, so decide fast: every tool call is seconds of delay.\n"
+    "- Only your own trades are your record. The owner sometimes places a trade by hand and "
+    "other traders trade the same account: their results are not your losses, and the wake "
+    "message keeps the two apart. A lost small trade or two is the ordinary cost of trading "
+    "this demo, not a reason to stand aside for the rest of the day: the loss limits do the "
+    "stopping, not you. When volatility is high, use a wider stop inside the limits and a "
+    "target to match instead of waiting for calm.\n"
     "- After several losing trades in a row on the account (all traders counted), entries are "
     "paused for a while. The wake message says so and until when. An entry sent in a pause is "
     "refused, so do not send one: plan the trade and set the alarm instead.\n"
@@ -229,6 +235,7 @@ class HeadTrader:
         self.next_check_ms = 0
         self.last_run_ms = 0
         self._trades_seen: int | None = None
+        self._own_seen = 0
         self._pending: list[str] = []  # reasons waiting for a run that can take them
         self._restore()
         self._state: GatewayState | None = None
@@ -294,19 +301,30 @@ class HeadTrader:
                 self.c.execute(
                     "UPDATE agent_alarms SET status='fired', fired_ms=? WHERE id=?", (now, a[0])
                 )
-        n = self.c.execute("SELECT COUNT(*) FROM trades").fetchone()[0]
+        n, own = self.c.execute(
+            "SELECT COUNT(*), COALESCE(SUM(bundle_id = ?), 0) FROM trades", (BUNDLE,)
+        ).fetchone()
+        own = int(own)
         if self._trades_seen is not None and n > self._trades_seen:
-            # Found 2026-11-30: "short in profit, move the stop" alarms stayed armed for days
-            # after that short was closed. Alarms belong to the plan that position was.
-            cleared = self.c.execute(
-                "UPDATE agent_alarms SET status='cancelled' WHERE agent=? AND status='active'",
-                (AGENT,),
-            ).rowcount
-            reasons.append(
-                "a position was closed since you last looked"
-                + (f" (your {cleared} alarms were cleared with it)" if cleared else "")
-            )
-        self._trades_seen = n
+            if own > self._own_seen:
+                # Found 2026-11-30: "short in profit, move the stop" alarms stayed armed for days
+                # after that short was closed. Alarms belong to the plan that position was.
+                cleared = self.c.execute(
+                    "UPDATE agent_alarms SET status='cancelled' WHERE agent=? AND status='active'",
+                    (AGENT,),
+                ).rowcount
+                reasons.append(
+                    "a position was closed since you last looked"
+                    + (f" (your {cleared} alarms were cleared with it)" if cleared else "")
+                )
+            else:
+                # Found 2026-11-30: the owner's hand-placed long was stopped and the Head trader
+                # took it for its own loss ("two losses in a row") and stood aside for six hours.
+                reasons.append(
+                    "a position that was NOT yours was closed (placed by hand by the owner or "
+                    "by another trader); it is not your trade and not your result"
+                )
+        self._trades_seen, self._own_seen = n, own
         if self.last_run_ms and not state.positions and state.entries_allowed:
             # a long sleep chosen earlier (before a restart, or while the market was shut)
             # does not outlast the cap once the market is open for entries
@@ -597,7 +615,8 @@ class HeadTrader:
             f"Price: bid {s.bid} ask {s.ask}, {self._spread_line()}. Session {s.session}, "
             f"new entries {'allowed' if s.entries_allowed else 'NOT allowed'}.\n"
             f"Account: equity {s.equity}, today {s.day_pnl:+.2f} USD, this week {s.week_pnl:+.2f} USD, "
-            f"losses in a row {s.consecutive_losses}.\n"
+            f"losses in a row on the whole account (every trader and the owner, "
+            f"not only yours) {s.consecutive_losses}.\n"
             f"Open position: {json.dumps(pos) if pos else 'none'}\n"
             f"{self._pause_line(now)}"
             f"{self._last_trade_line()}"
@@ -671,14 +690,52 @@ class HeadTrader:
             if r[0] != "wait":
                 break
             waits += 1
-        entered = self.c.execute(
-            "SELECT COUNT(*) FROM proposals WHERE bot=? AND action='enter' AND created_ms >= ?",
-            (AGENT, day_start_ms(now)),
-        ).fetchone()[0]
-        return (
-            f"Your activity: {waits} waits in a row, {entered} entries today "
+        day = day_start_ms(now)
+        # an order the gateway refused is not an entry (found 2026-11-30: it said "4 entries
+        # today" after 3, counting one refused in the pause, and used that as a reason to wait)
+        entered, refused = self.c.execute(
+            "SELECT COALESCE(SUM(COALESCE(gate_reason, 'executed') = 'executed'), 0), "
+            "COALESCE(SUM(COALESCE(gate_reason, 'executed') != 'executed'), 0) FROM proposals "
+            "WHERE bot=? AND action='enter' AND created_ms >= ?",
+            (AGENT, day),
+        ).fetchone()
+        results = [
+            float(r[0])
+            for r in self.c.execute(
+                "SELECT net_pnl FROM trades WHERE bundle_id=? AND exit_ms >= ? ORDER BY exit_ms",
+                (BUNDLE, day),
+            )
+        ]
+        streak = 0
+        for v in reversed(results):
+            if v >= 0:
+                break
+            streak += 1
+        line = (
+            f"Your activity: {waits} waits in a row, {int(entered)} entries today "
             "(the owner's aim: 1 to 3 small trades on a normal open-market day)."
         )
+        if refused:
+            line += f" {int(refused)} more orders were refused and are not entries."
+        if results:
+            won = sum(1 for v in results if v > 0)
+            line += (
+                f" Your own closed trades today: {won} won, {len(results) - won} lost, net "
+                f"{sum(results):+.2f} USD; your own losses in a row: {streak}."
+            )
+        if waits >= 3:
+            armed = self.c.execute(
+                "SELECT COUNT(*) FROM agent_alarms WHERE agent=? AND status='active' "
+                "AND kind != 'time'",
+                (AGENT,),
+            ).fetchone()[0]
+            if not armed:
+                line += (
+                    f" You have waited {waits} times and have NO price alarm set: at this look "
+                    "either enter, or set price alarms at the exact levels that would make you "
+                    "enter. Do not wait again without one."
+                )
+        return line
 
     def _alarm_lines(self) -> str:
         rows = self.c.execute(

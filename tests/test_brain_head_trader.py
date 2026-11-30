@@ -299,7 +299,7 @@ def test_it_can_ask_the_researcher_and_is_shown_the_answers_and_the_tested_skill
     assert said == [f"Asked the Researcher: {ask}"]
     told = fake.requests[0].messages[0]["content"]
     assert "Researcher's answers:\n- none yet" in told and "Tested skills:\n- none yet" in told
-    assert "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 8
+    assert "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 9
     # two waiting is the most; three in a day is the most
     assert head.ask_researcher({"question": "Does a London breakout work?"})["status"] == "asked"
     third = head.ask_researcher({"question": "Does fading a spike work?"})
@@ -475,7 +475,7 @@ def test_it_reads_buying_against_selling_and_is_told_how_active_it_has_been():
     assert lv["today_low"]["away_usd"] <= 0 <= lv["today_high"]["away_usd"]
     told = fake.requests[0].messages[0]["content"]
     assert "Your activity: 0 waits in a row, 0 entries today" in told
-    assert "get_pressure" in head.spec.system_prompt.text and head.spec.system_prompt.version == 8
+    assert "get_pressure" in head.spec.system_prompt.text and head.spec.system_prompt.version == 9
     said = [r[0] for r in conn.execute("SELECT text FROM agent_activity WHERE kind='look'")]
     assert said == ["Reading who is pushing: buyers or sellers"]
     fake.script("standard", [WAIT])
@@ -570,3 +570,44 @@ def test_every_look_starts_with_fresh_readings_the_pause_and_the_last_trade():
     head.last_run_ms = 0
     head.step(state())
     assert "ENTRIES ARE PAUSED" not in fake.requests[-1].messages[0]["content"]
+
+
+def test_the_owners_hand_placed_trade_is_not_its_loss_and_refused_orders_are_not_entries():
+    """Found 2026-11-30: the owner's own long was stopped; the Head trader took it for its second
+    loss in a row, counted a refused order as an entry, and waited 16 looks with no alarm."""
+    head, _gw, fake, conn, clock = _head()
+    alarm = {"kind": "price_above", "value": 4050.0, "reason": "break"}
+    fake.script("standard", [ToolCall("a", "set_alarm", alarm), WAIT])
+    head.step(state())
+    conn.execute(
+        "INSERT INTO trades(trade_id, position_id, bundle_id, side, volume, entry_ms, exit_ms, "
+        "entry_price, exit_price, gross_pnl, spread_cost, slippage_cost, commission, swap, "
+        "net_pnl, r_multiple, exit_reason) VALUES "
+        "('t1', 1, NULL, 'long', 0.01, ?, ?, 4000, 3994, -6.2, 0, 0, 0, 0, -6.2, 0, 'stop')",
+        (NOW, NOW),
+    )  # placed by hand: no bundle
+    conn.execute(
+        "UPDATE proposals SET action='enter', side='long', gate_status='sent', "
+        "gate_reason='rejected'"
+    )  # its one decision so far becomes an order the gateway refused
+    clock["t"] = NOW + 5 * 60_000
+    head.next_check_ms = 0
+    fake.script("standard", [WAIT])
+    head.step(state())
+    woken = conn.execute(
+        "SELECT text FROM agent_activity WHERE kind='wake' ORDER BY id DESC LIMIT 1"
+    ).fetchone()[0]
+    assert "NOT yours" in woken and "alarms were cleared" not in woken
+    active = "SELECT COUNT(*) FROM agent_alarms WHERE status='active'"
+    assert conn.execute(active).fetchone()[0] == 1
+    told = fake.requests[-1].messages[0]["content"]
+    assert "0 entries today" in told and "1 more orders were refused" in told
+    assert "Your own closed trades today" not in told and "not only yours" in told
+    # three waits and no price alarm: it is told to act or arm one
+    conn.execute("UPDATE agent_alarms SET status='cancelled'")
+    for _ in range(3):
+        head.next_check_ms = 0
+        head.last_run_ms = 0
+        fake.script("standard", [WAIT])
+        head.step(state())
+    assert "have NO price alarm set" in fake.requests[-1].messages[0]["content"]
