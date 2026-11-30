@@ -299,7 +299,7 @@ def test_it_can_ask_the_researcher_and_is_shown_the_answers_and_the_tested_skill
     assert said == [f"Asked the Researcher: {ask}"]
     told = fake.requests[0].messages[0]["content"]
     assert "Researcher's answers:\n- none yet" in told and "Tested skills:\n- none yet" in told
-    assert "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 7
+    assert "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 8
     # two waiting is the most; three in a day is the most
     assert head.ask_researcher({"question": "Does a London breakout work?"})["status"] == "asked"
     third = head.ask_researcher({"question": "Does fading a spike work?"})
@@ -475,7 +475,7 @@ def test_it_reads_buying_against_selling_and_is_told_how_active_it_has_been():
     assert lv["today_low"]["away_usd"] <= 0 <= lv["today_high"]["away_usd"]
     told = fake.requests[0].messages[0]["content"]
     assert "Your activity: 0 waits in a row, 0 entries today" in told
-    assert "get_pressure" in head.spec.system_prompt.text and head.spec.system_prompt.version == 7
+    assert "get_pressure" in head.spec.system_prompt.text and head.spec.system_prompt.version == 8
     said = [r[0] for r in conn.execute("SELECT text FROM agent_activity WHERE kind='look'")]
     assert said == ["Reading who is pushing: buyers or sellers"]
     fake.script("standard", [WAIT])
@@ -527,11 +527,11 @@ def test_reading_the_market_again_and_again_in_one_look_is_stopped():
     head, _gw, fake, conn, _clock = _head()
     fake.script(
         "standard",
-        [ToolCall(k, "get_market", {}) for k in ("a", "b", "c")] + [WAIT],
+        [ToolCall(k, "get_market", {}) for k in ("b", "c")] + [WAIT],
     )
     assert head.step(state()) == "wait"
     res = _tool_results(fake)
-    assert '"bid"' in res["b"]["content"]
+    assert '"bid"' in res["b"]["content"]  # the wake message held the first reading
     assert (
         '"status": "closed"' in res["c"]["content"] and "decision JSON now" in res["c"]["content"]
     )
@@ -540,3 +540,33 @@ def test_reading_the_market_again_and_again_in_one_look_is_stopped():
     head.last_run_ms = 0
     head.step(state())
     assert '"bid"' in _tool_results(fake)["d"]["content"]
+
+
+def test_every_look_starts_with_fresh_readings_the_pause_and_the_last_trade():
+    """Found 2026-11-30: two looks decided without reading the market, an entry was sent into
+    the pause after losses (refused: cooldown), and a closed trade was remembered at the wrong
+    price."""
+    head, gw, fake, conn, _clock = _head()
+    conn.execute(
+        "INSERT INTO trades(trade_id, position_id, bundle_id, side, volume, entry_ms, exit_ms, "
+        "entry_price, exit_price, gross_pnl, spread_cost, slippage_cost, commission, swap, "
+        "net_pnl, r_multiple, exit_reason) VALUES "
+        "('T9', 9, ?, 'short', 0.01, ?, ?, 3651.74, 3643.5, 8.24, 0.2, 0, 0, 0, 8.24, 2.25, "
+        "'target')",
+        (BUNDLE, NOW - 600_000, NOW - 60_000),
+    )
+    fake.script("standard", [WAIT])
+    paused = state().model_copy(update={"cooldown_until_ms": NOW + 25 * 60_000})
+    assert head.step(paused) == "wait"
+    told = fake.requests[0].messages[0]["content"]
+    assert "Fresh readings, taken now:" in told
+    assert 'get_market: {"time"' in told and '"by_timeframe_minutes"' in told
+    assert 'get_pressure: {"price"' in told and 'get_account: {"equity"' in told
+    assert "ENTRIES ARE PAUSED until" in told and "(25 minutes left)" in told
+    assert "Your last closed trade: short from 3651.74 to 3643.50, +8.24 USD (+2.25 R)" in told
+    assert not gw.intents
+    fake.script("standard", [WAIT])
+    head.next_check_ms = 0
+    head.last_run_ms = 0
+    head.step(state())
+    assert "ENTRIES ARE PAUSED" not in fake.requests[-1].messages[0]["content"]

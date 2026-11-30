@@ -52,7 +52,7 @@ TIMEFRAMES = (5, 15, 60, 240, 1440)
 
 PROMPT = register(
     "head_trader.system",
-    7,
+    8,
     "You are the Head trader of a gold (XAUUSD) trading desk on an Exness MT5 demo account. "
     "You decide. No rule hands you a signal: you look at the market yourself, form a view, and "
     "enter, exit, move a stop or wait on your own judgement. You answer for the result: every "
@@ -95,10 +95,16 @@ PROMPT = register(
     "- Read who is pushing. get_pressure shows buying against selling over the last 15, 60 and "
     "240 minutes (from 1-minute candles and their tick counts; this account has no order book), "
     "where price sits in each window's range, and the levels near it: today's and yesterday's "
-    "high and low, round numbers. Use it with get_market at every look.\n"
-    "- Look once, then decide. Reading the same tool again in one look tells you nothing new "
-    "and is refused after the second time. You never need a fresher price to place an order: "
-    "the order goes out at the live price.\n"
+    "high and low, round numbers.\n"
+    "- The wake message already carries fresh readings taken at that moment: the market on "
+    "five timeframes, the pressure and your limits. Never decide without reading them, and "
+    "decide from them: you do not need to call get_market, get_pressure or get_account again. "
+    "Call get_candles when you need the shape of the last candles. You never need a fresher "
+    "price to place an order: the order goes out at the live price. An alarm woke you because "
+    "the market reached your level, so decide fast: every tool call is seconds of delay.\n"
+    "- After several losing trades in a row on the account (all traders counted), entries are "
+    "paused for a while. The wake message says so and until when. An entry sent in a pause is "
+    "refused, so do not send one: plan the trade and set the alarm instead.\n"
     "- The spread. The wake message says what the spread is and whether that is normal for this "
     "account. A normal spread does not get better by waiting, so it is never by itself a reason "
     "to wait: weigh it against your stop distance and target instead.\n"
@@ -593,7 +599,10 @@ class HeadTrader:
             f"Account: equity {s.equity}, today {s.day_pnl:+.2f} USD, this week {s.week_pnl:+.2f} USD, "
             f"losses in a row {s.consecutive_losses}.\n"
             f"Open position: {json.dumps(pos) if pos else 'none'}\n"
+            f"{self._pause_line(now)}"
+            f"{self._last_trade_line()}"
             f"{self._activity_line(now)}\n\n"
+            f"Fresh readings, taken now:\n{self._fresh_lines()}\n\n"
             f"Your alarms:\n{self._alarm_lines()}\n\n"
             f"Your notes:\n{self._note_lines()}\n\n"
             f"Researcher's answers:\n{self._research_lines()}\n\n"
@@ -601,9 +610,56 @@ class HeadTrader:
             f"From the last floor meeting:\n{last_meeting_lines(self.c, AGENT)}\n\n"
             f"Your last decisions:\n" + "\n".join(decisions) + "\n\n"
             f"Your record: {json.dumps(self._record())}\n\n"
-            "Look with the tools, then return the decision JSON."
+            "Decide from the fresh readings above (tools only for detail), then return the "
+            "decision JSON."
         )
         return [{"role": "user", "content": text}]
+
+    def _pause_line(self, now: int) -> str:
+        """Found 2026-11-30: it spent a whole look on a long that was refused for 'cooldown',
+        the pause after losses in a row, which nothing had told it about."""
+        s = self._state
+        until = int(getattr(s, "cooldown_until_ms", 0) or 0) if s else 0
+        if until <= now:
+            return ""
+        left = (until - now + 59_999) // 60_000
+        return (
+            f"ENTRIES ARE PAUSED until {_iso(until)} ({left} minutes left) after losses in a row "
+            "on the account: an entry now would be refused. Plan and set alarms.\n"
+        )
+
+    def _last_trade_line(self) -> str:
+        r = self.c.execute(
+            "SELECT side, entry_price, exit_price, net_pnl, r_multiple, exit_reason, exit_ms "
+            "FROM trades WHERE bundle_id=? ORDER BY exit_ms DESC LIMIT 1",
+            (BUNDLE,),
+        ).fetchone()
+        if r is None:
+            return ""
+        return (
+            f"Your last closed trade: {r[0]} from {float(r[1]):.2f} to {float(r[2]):.2f}, "
+            f"{float(r[3]):+.2f} USD ({float(r[4]):+.2f} R), closed by {r[5]} at {_iso(r[6])}.\n"
+        )
+
+    def _fresh_lines(self) -> str:
+        """The readings every decision needs, taken before the model is asked. Found
+        2026-11-30: two looks decided without reading the market at all ('I have not looked at
+        fresh data'), and a look that did read took 10 turns and over a minute, so an order
+        after a price alarm went out 80 seconds late."""
+        parts = []
+        for name, fn in (
+            ("get_market", self.get_market),
+            ("get_pressure", self.get_pressure),
+            ("get_account", self.get_account),
+        ):
+            try:
+                out = fn({})
+            except Exception:  # noqa: BLE001 - no candles yet: the tool is still there to try
+                parts.append(f"{name}: not available now, call the tool")
+                continue
+            self._looks[name] = self._looks.get(name, 0) + 1
+            parts.append(f"{name}: {json.dumps(out, separators=(',', ':'), default=str)}")
+        return "\n".join(parts)
 
     def _activity_line(self, now: int) -> str:
         """How active it has been: waits in a row and orders today, against the owner's aim."""
