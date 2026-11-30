@@ -52,7 +52,7 @@ TIMEFRAMES = (5, 15, 60, 240, 1440)
 
 PROMPT = register(
     "head_trader.system",
-    5,
+    6,
     "You are the Head trader of a gold (XAUUSD) trading desk on an Exness MT5 demo account. "
     "You decide. No rule hands you a signal: you look at the market yourself, form a view, and "
     "enter, exit, move a stop or wait on your own judgement. You answer for the result: every "
@@ -80,12 +80,22 @@ PROMPT = register(
     "facts, you included, and what you decide there is shown to you at each wake under 'From "
     "the last floor meeting'. If something is going wrong and cannot wait for the evening, "
     "call one with call_meeting.\n"
-    "- This is a demo account and its purpose is to learn what works. A desk that never trades "
-    "learns nothing: your record, the Coach's score and the Researcher's questions all need real "
-    "decisions. When you can say what you see, where you are wrong (the stop) and where you are "
-    "right (the target), take the trade; the fixed small lot and the loss limits are there so "
-    "that being wrong is cheap. Do not wait for certainty, and do not take a trade you cannot "
-    "describe.\n"
+    "- This is a demo account and its purpose is to learn what works. The owner wants an "
+    "active desk that takes small trades, not one that waits all day: on a normal day with the "
+    "market open, aim for one to three trades. Small is fine: a stop of a few dollars and a "
+    "target of the same size or a little more (the limits are in get_account). The fixed small "
+    "lot and the loss limits are there so that being wrong is cheap.\n"
+    "- Every kind of market has a trade to look for. In a range: buy near the low and sell near "
+    "the high, stop just outside the range. In a trend: the pullback, or the break of the last "
+    "swing. After a spike: the retest or the failure to continue. 'The timeframes disagree' and "
+    "'the middle of the range' explain one wait, not a whole day. The wake message counts your "
+    "waits in a row: after three, either take the best small setup you can describe (what you "
+    "see, the stop that proves you wrong, the target), or name the exact price you need and set "
+    "the alarm there. Never take a trade you cannot describe.\n"
+    "- Read who is pushing. get_pressure shows buying against selling over the last 15, 60 and "
+    "240 minutes (from 1-minute candles and their tick counts; this account has no order book), "
+    "where price sits in each window's range, and the levels near it: today's and yesterday's "
+    "high and low, round numbers. Use it with get_market at every look.\n"
     "- The spread. The wake message says what the spread is and whether that is normal for this "
     "account. A normal spread does not get better by waiting, so it is never by itself a reason "
     "to wait: weigh it against your stop distance and target instead.\n"
@@ -95,7 +105,9 @@ PROMPT = register(
     "- When you wait, say what you are waiting for and set price alarms at the levels that would "
     "make it a trade (a break of a range, a pullback to a level), so the market wakes you and "
     "not only the clock. Cancel alarms that no longer serve a plan. With no position in an open "
-    "market you are woken again within the hour at the latest.\n\n"
+    "market you are woken again within the hour at the latest, so never set an after_minutes "
+    "alarm just to recheck: next_check_minutes does that. A time alarm is for a known moment, "
+    "such as a news release. When your position is closed, your alarms are cleared with it.\n\n"
     "Orders:\n"
     "- enter needs side, stop_price and target_price as prices. The stop must be on the losing "
     "side of the current price and the target on the winning side. The allowed stop distance and "
@@ -259,7 +271,16 @@ class HeadTrader:
                 )
         n = self.c.execute("SELECT COUNT(*) FROM trades").fetchone()[0]
         if self._trades_seen is not None and n > self._trades_seen:
-            reasons.append("a position was closed since you last looked")
+            # Found 2026-11-30: "short in profit, move the stop" alarms stayed armed for days
+            # after that short was closed. Alarms belong to the plan that position was.
+            cleared = self.c.execute(
+                "UPDATE agent_alarms SET status='cancelled' WHERE agent=? AND status='active'",
+                (AGENT,),
+            ).rowcount
+            reasons.append(
+                "a position was closed since you last looked"
+                + (f" (your {cleared} alarms were cleared with it)" if cleared else "")
+            )
         self._trades_seen = n
         if self.last_run_ms and not state.positions and state.entries_allowed:
             # a long sleep chosen earlier (before a restart, or while the market was shut)
@@ -551,7 +572,8 @@ class HeadTrader:
             f"new entries {'allowed' if s.entries_allowed else 'NOT allowed'}.\n"
             f"Account: equity {s.equity}, today {s.day_pnl:+.2f} USD, this week {s.week_pnl:+.2f} USD, "
             f"losses in a row {s.consecutive_losses}.\n"
-            f"Open position: {json.dumps(pos) if pos else 'none'}\n\n"
+            f"Open position: {json.dumps(pos) if pos else 'none'}\n"
+            f"{self._activity_line(now)}\n\n"
             f"Your alarms:\n{self._alarm_lines()}\n\n"
             f"Your notes:\n{self._note_lines()}\n\n"
             f"Researcher's answers:\n{self._research_lines()}\n\n"
@@ -562,6 +584,25 @@ class HeadTrader:
             "Look with the tools, then return the decision JSON."
         )
         return [{"role": "user", "content": text}]
+
+    def _activity_line(self, now: int) -> str:
+        """How active it has been: waits in a row and orders today, against the owner's aim."""
+        rows = self.c.execute(
+            "SELECT action FROM proposals WHERE bot=? ORDER BY created_ms DESC LIMIT 40", (AGENT,)
+        ).fetchall()
+        waits = 0
+        for r in rows:
+            if r[0] != "wait":
+                break
+            waits += 1
+        entered = self.c.execute(
+            "SELECT COUNT(*) FROM proposals WHERE bot=? AND action='enter' AND created_ms >= ?",
+            (AGENT, day_start_ms(now)),
+        ).fetchone()[0]
+        return (
+            f"Your activity: {waits} waits in a row, {entered} entries today "
+            "(the owner's aim: 1 to 3 small trades on a normal open-market day)."
+        )
 
     def _alarm_lines(self) -> str:
         rows = self.c.execute(
@@ -658,6 +699,17 @@ class HeadTrader:
                 "the change over 1, 5 and 20 candles and the 20-candle high and low.",
                 _obj(),
                 self.get_market,
+            ),
+            (
+                "get_pressure",
+                "Buying against selling, from 1-minute candles and their tick counts (there is no "
+                "order book): for the last 15, 60 and 240 minutes the share of activity on rising "
+                "minutes, the net move, where price sits in that window's range (0 = at the low, "
+                "1 = at the high) and the largest single rising and falling minute. Also the "
+                "levels near price: today's and yesterday's high and low, yesterday's close and "
+                "the round numbers above and below, each with its distance in USD.",
+                _obj(),
+                self.get_pressure,
             ),
             (
                 "get_candles",
@@ -812,6 +864,8 @@ class HeadTrader:
             if not ok:
                 return "note", f"Wanted a floor meeting but was refused: {out.get('error')}"
             return "note", f"Called a floor meeting: {a['reason']}"
+        if name == "get_pressure":
+            return "look", "Reading who is pushing: buyers or sellers"
         if name == "retire_skill":
             return "note", f"Retired tested skill #{a['id']}"
         return "look", name
@@ -882,6 +936,63 @@ class HeadTrader:
             "volatility_regime": f.regime if f else None,
             "spread_regime": f.spread_regime if f else None,
             "by_timeframe_minutes": frames,
+        }
+
+    def get_pressure(self, _: dict[str, Any]) -> dict[str, Any]:
+        df = self._df()
+        o = (df["bid_open"] + df["ask_open"]) / 2.0
+        c = (df["bid_close"] + df["ask_close"]) / 2.0
+        h = (df["bid_high"] + df["ask_high"]) / 2.0
+        lo = (df["bid_low"] + df["ask_low"]) / 2.0
+        ticks = df["ticks"].fillna(0).astype(float) if "ticks" in df else o * 0.0 + 1.0
+        if float(ticks.iloc[-240:].sum()) <= 0:
+            ticks = o * 0.0 + 1.0  # no tick counts stored: every minute counts the same
+        last = float(c.iloc[-1])
+        windows: dict[str, Any] = {}
+        for n in (15, 60, 240):
+            wo, wc, wt = o.iloc[-n:], c.iloc[-n:], ticks.iloc[-n:]
+            up, down = float(wt[wc > wo].sum()), float(wt[wc < wo].sum())
+            top, bottom = float(h.iloc[-n:].max()), float(lo.iloc[-n:].min())
+            move = wc - wo
+            share = up / (up + down) if up + down > 0 else 0.5
+            windows[str(n)] = {
+                "buying_share": round(share, 2),
+                "reading": "buyers"
+                if share >= 0.58
+                else "sellers"
+                if share <= 0.42
+                else "balanced",
+                "net_move_usd": round(last - float(wo.iloc[0]), 2),
+                "high": round(top, 2),
+                "low": round(bottom, 2),
+                "position_in_range": round((last - bottom) / (top - bottom), 2)
+                if top > bottom
+                else 0.5,
+                "largest_rising_minute_usd": round(float(move.max()), 2),
+                "largest_falling_minute_usd": round(float(move.min()), 2),
+            }
+        day = df["time"] // 86400
+        today = int(day.iloc[-1])
+        levels: dict[str, float] = {}
+        t = day == today
+        levels["today_high"], levels["today_low"] = float(h[t].max()), float(lo[t].min())
+        before = day[day < today]
+        if len(before):
+            y = day == int(before.iloc[-1])
+            levels["yesterday_high"], levels["yesterday_low"] = (
+                float(h[y].max()),
+                float(lo[y].min()),
+            )
+            levels["yesterday_close"] = float(c[y].iloc[-1])
+        base = (last // 10) * 10
+        levels["round_below"], levels["round_above"] = base, base + 10
+        return {
+            "price": round(last, 2),
+            "by_minutes": windows,
+            "levels": {
+                k: {"price": round(v, 2), "away_usd": round(v - last, 2)} for k, v in levels.items()
+            },
+            "note": "tick counts are activity, not real volume; read them as a hint",
         }
 
     def get_candles(self, a: dict[str, Any]) -> dict[str, Any]:
@@ -962,6 +1073,16 @@ class HeadTrader:
         if kind == "after_minutes":
             if not 1 <= value <= 7 * 1440:
                 return {"status": "refused", "error": "after_minutes: 1 to 10080"}
+            other = self.c.execute(
+                "SELECT id FROM agent_alarms WHERE agent=? AND status='active' AND kind='time'",
+                (AGENT,),
+            ).fetchone()
+            if other is not None:
+                return {
+                    "status": "refused",
+                    "error": f"you already have a time alarm (#{other[0]}). To look again use "
+                    "next_check_minutes; a time alarm is for one known moment",
+                }
             kind, value = "time", now + value * 60_000
         elif value <= 0:
             return {"status": "refused", "error": "a price must be above zero"}

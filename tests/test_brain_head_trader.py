@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 from goldtrader.brain.head_trader import AGENT, BUNDLE, HeadTrader
@@ -298,7 +299,7 @@ def test_it_can_ask_the_researcher_and_is_shown_the_answers_and_the_tested_skill
     assert said == [f"Asked the Researcher: {ask}"]
     told = fake.requests[0].messages[0]["content"]
     assert "Researcher's answers:\n- none yet" in told and "Tested skills:\n- none yet" in told
-    assert "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 5
+    assert "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 6
     # two waiting is the most; three in a day is the most
     assert head.ask_researcher({"question": "Does a London breakout work?"})["status"] == "asked"
     third = head.ask_researcher({"question": "Does fading a spike work?"})
@@ -456,3 +457,66 @@ def test_a_long_sleep_chosen_earlier_ends_at_the_cap_once_the_market_is_open():
     assert head.step(state()) is None  # the position is gone, but 45 minutes are not over
     clock["t"] = NOW + 46 * 60_000
     assert head.step(state()) == "wait"
+
+
+def test_it_reads_buying_against_selling_and_is_told_how_active_it_has_been():
+    head, _gw, fake, conn, _clock = _head()
+    fake.script("standard", [ToolCall("a", "get_pressure", {}), WAIT])
+    assert head.step(state()) == "wait"
+    out = json.loads(_tool_results(fake)["a"]["content"])
+    assert set(out["by_minutes"]) == {"15", "60", "240"}
+    w = out["by_minutes"]["60"]
+    assert 0 <= w["buying_share"] <= 1 and 0 <= w["position_in_range"] <= 1
+    assert (
+        w["reading"] in ("buyers", "sellers", "balanced") and w["low"] <= out["price"] <= w["high"]
+    )
+    lv = out["levels"]
+    assert lv["round_below"]["price"] <= out["price"] < lv["round_above"]["price"]
+    assert lv["today_low"]["away_usd"] <= 0 <= lv["today_high"]["away_usd"]
+    told = fake.requests[0].messages[0]["content"]
+    assert "Your activity: 0 waits in a row, 0 entries today" in told
+    assert "get_pressure" in head.spec.system_prompt.text and head.spec.system_prompt.version == 6
+    said = [r[0] for r in conn.execute("SELECT text FROM agent_activity WHERE kind='look'")]
+    assert said == ["Reading who is pushing: buyers or sellers"]
+    fake.script("standard", [WAIT])
+    head.next_check_ms = 0
+    head.last_run_ms = 0
+    head.step(state())
+    assert "Your activity: 1 waits in a row" in fake.requests[-1].messages[0]["content"]
+
+
+def test_rechecks_do_not_pile_up_as_alarms_and_alarms_go_with_a_closed_position():
+    """Found 2026-11-30: a 'recheck in 60 minutes' alarm at every look, and two alarms of a short
+    closed days before still armed."""
+    head, _gw, fake, conn, clock = _head()
+    recheck = {"kind": "after_minutes", "value": 60, "reason": "recheck"}
+    fake.script(
+        "standard",
+        [
+            [ToolCall("a", "set_alarm", recheck), ToolCall("b", "set_alarm", recheck)],
+            ToolCall("c", "set_alarm", {"kind": "price_above", "value": 4050.0, "reason": "break"}),
+            WAIT,
+        ],
+    )
+    head.step(state())
+    res = _tool_results(fake)
+    assert '"status": "set"' in res["a"]["content"]
+    assert "you already have a time alarm" in res["b"]["content"]
+    active = "SELECT COUNT(*) FROM agent_alarms WHERE status='active'"
+    assert conn.execute(active).fetchone()[0] == 2
+
+    conn.execute(
+        "INSERT INTO trades(trade_id, position_id, bundle_id, side, volume, entry_ms, exit_ms, "
+        "entry_price, exit_price, gross_pnl, spread_cost, slippage_cost, commission, swap, "
+        "net_pnl, r_multiple, exit_reason) VALUES "
+        "('t9', 9, ?, 'long', 0.01, ?, ?, 4000, 4001, 1.0, 0, 0, 0, 0, 1.0, 0.5, 'target')",
+        (BUNDLE, NOW, NOW),
+    )
+    clock["t"] = NOW + 10 * 60_000
+    fake.script("standard", [WAIT])
+    head.step(state())
+    assert conn.execute(active).fetchone()[0] == 0
+    woken = conn.execute(
+        "SELECT text FROM agent_activity WHERE kind='wake' ORDER BY id DESC LIMIT 1"
+    ).fetchone()[0]
+    assert "a position was closed" in woken and "your 2 alarms were cleared with it" in woken
