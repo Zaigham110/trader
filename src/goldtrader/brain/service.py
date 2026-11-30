@@ -592,9 +592,17 @@ class BrainService:
         nothing is being worked on. One test takes minutes, so it must never run in this loop. A
         request that never starts or never finishes is marked failed (`queue_step`), so the queue
         cannot jam and nothing is started for the same question for ever."""
-        from goldtrader.brain.researcher import NO_PROVIDER_ANSWER, fail_queued, queue_step
+        from goldtrader.brain.researcher import (
+            NO_PROVIDER_ANSWER,
+            fail_queued,
+            own_idea_step,
+            queue_step,
+        )
 
         now = self.clock_ms()
+        if self.provider_name == "anthropic" and self.config_path is not None:
+            if own_idea_step(self.repo.c, now, int(self.cfg.head_trader.own_research_per_day)):
+                log.info("researcher: nobody asked, so it tests an idea of its own")
         start = queue_step(self.repo.c, now)
         if self.provider_name != "anthropic":
             # without a real model a run can only fail, after building the whole lab for nothing

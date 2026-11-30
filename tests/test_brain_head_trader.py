@@ -445,3 +445,14 @@ def test_it_does_not_sleep_for_hours_in_an_open_market_and_is_told_the_spread_is
     fake.script("standard", [{**WAIT, "next_check_minutes": 240}])
     head.step(state())
     assert head.next_check_ms == NOW + 20 * 60_000
+
+
+def test_a_long_sleep_chosen_earlier_ends_at_the_cap_once_the_market_is_open():
+    head, _gw, fake, _conn, clock = _head()
+    fake.script("standard", [{**WAIT, "next_check_minutes": 240}, WAIT])
+    head.step(state(positions=[POSITION]))  # with a position: 4 hours, as it asked
+    assert head.next_check_ms == NOW + 240 * 60_000
+    clock["t"] = NOW + 44 * 60_000
+    assert head.step(state()) is None  # the position is gone, but 45 minutes are not over
+    clock["t"] = NOW + 46 * 60_000
+    assert head.step(state()) == "wait"

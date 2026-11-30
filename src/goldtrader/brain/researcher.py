@@ -53,11 +53,13 @@ WAITING_ANSWER = "The Researcher could not start."
 BUDGET_ANSWER = "The Researcher has used its budget for today."
 NO_PROVIDER_ANSWER = "The Researcher needs a model provider."
 MAX_REQUESTS_PER_PROCESS = 2
+OWN_GAP_MS = 6 * 3_600_000  # between two ideas of its own
+OWN_QUESTION = "Own idea: the Researcher picks a setup nobody has tested yet."
 LATER_GATES = ("robust", "luck", "blind")  # gates of the lab that come after the three periods
 
 PROMPT = register(
     "researcher.system",
-    2,
+    3,
     "You are the Researcher of a gold (XAUUSD) trading desk. The Head trader, who decides the "
     "trades, asks you whether an idea works. You test it honestly on stored price history and "
     "report what the numbers say. You do not trade and you change nothing.\n\n"
@@ -78,6 +80,12 @@ PROMPT = register(
     "- Report plainly. 'No, it does not work' is a good answer and the usual one. Give the "
     "numbers: trades, average R, net USD, and the period that failed. Do not dress a failure up "
     "and do not promise anything about the future.\n\n"
+    "- Sometimes nobody asked and you are told to test an idea of your own. Then pick ONE idea "
+    "that is different in kind from everything listed as already tested (another entry type, "
+    "another time of day, another market condition), not a variation of a rule that failed. "
+    "Prefer ideas that fit what the Head trader has been seeing. Say the idea in one sentence in "
+    "`idea`. Everything else is the same: the same tests, the same honesty, and 'it does not "
+    "work' is still the usual answer.\n\n"
     "What the numbers mean: R is a multiple of the amount risked on a trade (entry to stop), so "
     "+0.10 R means a tenth of the risk earned per trade on average. Spread and commission are "
     "already included. net is in USD at the smallest lot.\n\n"
@@ -93,6 +101,7 @@ PROMPT = register(
 
 class ResearchAnswer(Strict):
     answer: str = Field(min_length=20, max_length=900)
+    idea: str | None = Field(None, max_length=300)  # its own idea, when nobody asked
     skill_name: str | None = Field(None, max_length=80)
     skill_text: str | None = Field(None, max_length=500)
     skill_rule_json: str | None = Field(None, max_length=2000)
@@ -164,6 +173,35 @@ def queue_step(conn: sqlite3.Connection, now_ms: int) -> bool:
     except sqlite3.Error:  # an older database without the table
         return False
     return bool(queued) and not running
+
+
+def own_idea_step(conn: sqlite3.Connection, now_ms: int, per_day: int) -> bool:
+    """Called by the brain once a minute. When nobody has asked anything, the Researcher is given
+    a question of its own, at most `per_day` each UTC day and six hours apart, so the desk's
+    history does not sit unused while everyone waits (found 2026-11-30: two questions in two
+    days, both from the meeting). Returns True when a request was queued."""
+    if per_day <= 0:
+        return False
+    try:
+        busy = conn.execute(
+            "SELECT COUNT(*) FROM research_requests WHERE status IN ('queued', 'running')"
+        ).fetchone()[0]
+        today, last = conn.execute(
+            "SELECT COALESCE(SUM(created_ms >= ?), 0), MAX(created_ms) FROM research_requests "
+            "WHERE asked_by=?",
+            (day_start_ms(now_ms), AGENT),
+        ).fetchone()
+        if busy or int(today) >= per_day or (last is not None and now_ms - int(last) < OWN_GAP_MS):
+            return False
+        if spent_today(conn, now_ms) >= DAILY_USD:
+            return False
+        conn.execute(
+            "INSERT INTO research_requests(created_ms, asked_by, question) VALUES (?,?,?)",
+            (now_ms, AGENT, OWN_QUESTION),
+        )
+    except sqlite3.Error:  # an older database without the table
+        return False
+    return True
 
 
 def spent_today(conn: sqlite3.Connection, now_ms: int) -> float:
@@ -357,7 +395,8 @@ class Researcher:
         Never raises, and never leaves the request 'running'."""
         try:
             row = self.c.execute(
-                "SELECT question FROM research_requests WHERE id=?", (int(request_id),)
+                "SELECT question, asked_by FROM research_requests WHERE id=?",
+                (int(request_id),),
             ).fetchone()
             if row is None:
                 return "not found"
@@ -374,7 +413,7 @@ class Researcher:
             return "failed: error"
         self.last_status = None
         try:
-            return self._work(int(request_id), str(row[0]), now)
+            return self._work(int(request_id), str(row[0]), now, own=str(row[1]) == AGENT)
         except Exception as e:  # noqa: BLE001 - also a database error while saving the answer
             log.exception("researcher run crashed")
             self.last_status = self.last_status or "error"
@@ -395,9 +434,12 @@ class Researcher:
             # closed: a tool thread the runtime abandoned must not write into what comes next
             self._request_id = None
 
-    def _work(self, request_id: int, question: str, now: int) -> str:
+    def _work(self, request_id: int, question: str, now: int, own: bool = False) -> str:
         self._reset(request_id, question)
-        self.say("wake", f"Researcher took the question: {question}")
+        if own:
+            self.say("wake", "Nobody asked: the Researcher is testing an idea of its own")
+        else:
+            self.say("wake", f"Researcher took the question: {question}")
         if spent_today(self.c, now) >= DAILY_USD:
             self.last_status = "budget"
             self._finish("failed", BUDGET_ANSWER, None, failure="daily cap of this agent")
@@ -405,7 +447,7 @@ class Researcher:
             return "failed: budget"
         run: AgentRun = run_agent(
             self.spec,
-            {"question": question, "now_ms": now},
+            {"question": question, "now_ms": now, "own": own},
             self.provider,
             self.store,
             now_ms=now,
@@ -418,6 +460,12 @@ class Researcher:
             return self._no_answer(run)
         skill, why_not = self._decide_skill(out)
         answer = out.answer
+        idea = _one_line(out.idea, 300) if own and out.idea else ""
+        if idea:  # the question on record becomes what it chose to test
+            self.c.execute(
+                "UPDATE research_requests SET question=? WHERE id=?",
+                (f"Own idea: {idea}", request_id),
+            )
         skill_id = same_as = None
         if skill is not None:
             spec_json = json.dumps(skill["spec"], sort_keys=True)
@@ -447,7 +495,8 @@ class Researcher:
             "done", answer, run, skill_id=skill_id, skill_refused=why_not, same_as_skill=same_as
         )
         tail = f" Kept as tested skill #{skill_id}: {skill['name']}." if skill_id else ""
-        self.say("decision", f"Researcher answered: {out.answer}{tail}")
+        lead = f"Researcher tested its own idea ({idea}):" if idea else "Researcher answered:"
+        self.say("decision", f"{lead} {out.answer}{tail}")
         return f"done: skill #{skill_id} saved" if skill_id else "done"
 
     def _no_answer(self, run: AgentRun) -> str:
@@ -596,8 +645,18 @@ class Researcher:
             )
         guide = guidance_line(self.c, AGENT)
         guide = f"{guide}\n\n" if guide else ""
+        if ctx.get("own"):
+            ask = (
+                "Nobody has asked you anything, so test ONE idea of your own.\n\n"
+                f"Already tested (do not repeat these or small variations of them):\n"
+                f"{self._tested_lines()}\n\n"
+                f"What the Head trader has been seeing:\n{self._head_lines()}\n\n"
+                "Put the idea in one sentence in `idea`."
+            )
+        else:
+            ask = f"The Head trader asks:\n{ctx['question']}"
         text = (
-            f"The Head trader asks:\n{ctx['question']}\n\n"
+            f"{ask}\n\n"
             f"What you test on: {days} 1-minute gold history, split into three periods A, B, C. "
             f"{unseen}\n\n"
             f"{guide}"
@@ -606,6 +665,29 @@ class Researcher:
             "all three periods, then return the ResearchAnswer JSON."
         )
         return [{"role": "user", "content": text}]
+
+    def _tested_lines(self) -> str:
+        rows = self.c.execute(
+            "SELECT question, answer FROM research_requests WHERE status='done' "
+            "ORDER BY id DESC LIMIT 15"
+        ).fetchall()
+        return (
+            "\n".join(f"- {_one_line(r[0], 200)} -> {_one_line(r[1], 220)}" for r in rows)
+            or "- nothing yet"
+        )
+
+    def _head_lines(self) -> str:
+        try:
+            rows = self.c.execute(
+                "SELECT action, side, thesis FROM proposals WHERE bot='head_trader' "
+                "ORDER BY created_ms DESC LIMIT 5"
+            ).fetchall()
+        except sqlite3.Error:
+            rows = []
+        return (
+            "\n".join(f"- {r[0]}{' ' + r[1] if r[1] else ''}: {_one_line(r[2], 200)}" for r in rows)
+            or "- no decisions on record yet"
+        )
 
     # ------------------------------------------------------------------ tools
     def _tools(self) -> list[Tool]:

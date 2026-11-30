@@ -501,7 +501,7 @@ def test_the_brain_starts_the_researcher_in_its_own_process_once(tmp_path):
     cfg = parse_config(
         {
             "owner": {"mode": "demo"},
-            "head_trader": {"enabled": True},
+            "head_trader": {"enabled": True, "own_research_per_day": 0},
             "strategies": [{"id": "t1", "kind": "trend_atr", "enabled": True}],
         }
     )
@@ -977,7 +977,7 @@ def test_a_run_that_ends_without_an_answer_is_still_told_from_its_results():
     answer = _request(conn, rid)["answer"]
     assert "none was positive in all three periods. The best was: Enter after" in answer
     assert answer.endswith("+0.01 R on 900 trades (not positive in period B).")
-    assert r.spec.max_turns == 24 and r.spec.system_prompt.version == 2
+    assert r.spec.max_turns == 24 and r.spec.system_prompt.version == 3
     assert "several test_rule calls in one turn" in r.spec.system_prompt.text
 
 
@@ -1045,3 +1045,49 @@ def test_guidance_from_the_floor_meeting_is_shown_to_the_researcher():
     ).lastrowid
     fake.script("standard", [_answer()])
     assert r.run_request(rid) == "done"
+
+
+def test_when_nobody_asks_it_tests_an_idea_of_its_own_within_its_daily_share():
+    from goldtrader.brain.floor import queue_question
+    from goldtrader.brain.researcher import OWN_QUESTION, own_idea_step
+
+    r, fake, conn, _lab, _rid = _desk(ask=False)
+    assert not own_idea_step(conn, NOW, 0)  # switched off
+    assert own_idea_step(conn, NOW, 2)
+    row = dict(conn.execute("SELECT * FROM research_requests").fetchone())
+    assert (row["asked_by"], row["question"], row["status"]) == (
+        "researcher",
+        OWN_QUESTION,
+        "queued",
+    )
+    assert not own_idea_step(conn, NOW + 60_000, 2)  # one is waiting
+
+    fake.script(
+        "standard",
+        [
+            ToolCall("a", "get_rule_language", {}),
+            ToolCall("b", "test_rule", {"rule_json": BAD}),
+            _answer(answer="No. 900 trades, but it lost in period B.", idea="Fade the Asian range"),
+        ],
+    )
+    assert r.run_request(row["id"]) == "done"
+    told = fake.requests[0].messages[0]["content"]
+    assert "test ONE idea of your own" in told and "Already tested" in told
+    assert _request(conn, row["id"])["question"] == "Own idea: Fade the Asian range"
+    said = [x[0] for x in conn.execute("SELECT text FROM agent_activity ORDER BY id")]
+    assert said[0] == "Nobody asked: the Researcher is testing an idea of its own"
+    assert said[-1].startswith("Researcher tested its own idea (Fade the Asian range): No.")
+
+    from goldtrader.llm.budget import day_start_ms
+
+    day = day_start_ms(NOW) + 86_400_000  # the next UTC day
+    assert own_idea_step(conn, day + 7 * 3_600_000, 2)
+    conn.execute("UPDATE research_requests SET status='done'")
+    assert not own_idea_step(conn, day + 12 * 3_600_000, 2)  # six hours apart
+    assert own_idea_step(conn, day + 14 * 3_600_000, 2)
+    conn.execute("UPDATE research_requests SET status='done'")
+    assert not own_idea_step(conn, day + 21 * 3_600_000, 2)  # two a day
+    # its own ideas do not use up the three questions others may ask in a day
+    for _ in range(2):
+        asked = queue_question(conn, day + 21 * 3_600_000, "head_trader", QUESTION)
+        assert asked["status"] == "asked"

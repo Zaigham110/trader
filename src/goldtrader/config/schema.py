@@ -162,6 +162,8 @@ class HeadTraderConfig(Frozen):
     # (found 2026-11-30: it slept 2 to 4 hours at a time and looked 4 times in a day).
     max_sleep_open_minutes: int = Field(default=45, ge=5, le=240)
     max_cost_usd: float = Field(default=0.25, ge=0.01, le=5.0)  # one run
+    # Ideas the Researcher picks and tests by itself each UTC day when nobody asks (0 = none).
+    own_research_per_day: int = Field(default=2, ge=0, le=6)
     timeout_s: int = Field(default=120, ge=20, le=600)
     max_alarms: int = Field(default=8, ge=1, le=50)
 

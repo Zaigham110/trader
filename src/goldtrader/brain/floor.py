@@ -72,7 +72,9 @@ def queue_question(
     says why."""
     try:
         day = conn.execute(
-            "SELECT COUNT(*) FROM research_requests WHERE created_ms > ?", (now_ms - 86_400_000,)
+            "SELECT COUNT(*) FROM research_requests WHERE created_ms > ? "
+            "AND asked_by != 'researcher'",  # its own ideas do not use up the askers' share
+            (now_ms - 86_400_000,),
         ).fetchone()[0]
         waiting = conn.execute(
             "SELECT COUNT(*) FROM research_requests WHERE status IN ('queued', 'running')"

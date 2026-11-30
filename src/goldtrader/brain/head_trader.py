@@ -261,6 +261,12 @@ class HeadTrader:
         if self._trades_seen is not None and n > self._trades_seen:
             reasons.append("a position was closed since you last looked")
         self._trades_seen = n
+        if self.last_run_ms and not state.positions and state.entries_allowed:
+            # a long sleep chosen earlier (before a restart, or while the market was shut)
+            # does not outlast the cap once the market is open for entries
+            if str(state.session) == "OPEN":
+                cap = self.last_run_ms + int(self.hc.max_sleep_open_minutes) * 60_000
+                self.next_check_ms = min(self.next_check_ms, cap)
         if not reasons and now >= self.next_check_ms:
             reasons.append(
                 "the time you asked for has come" if self.last_run_ms else "start of your shift"
@@ -582,14 +588,20 @@ class HeadTrader:
     def _research_lines(self) -> str:
         try:
             rows = self.c.execute(
-                "SELECT id, question, status, answer FROM research_requests ORDER BY id DESC LIMIT 3"
+                "SELECT id, question, status, answer, asked_by FROM research_requests "
+                "ORDER BY id DESC LIMIT 3"
             ).fetchall()
         except Exception:  # noqa: BLE001 - an older database without the table
             return "- none yet"
         lines = []
         for r in rows:
             answer = " ".join(str(r[3]).split())[:400] if r[3] else "no answer yet"
-            lines.append(f"- #{r[0]} [{r[2]}] you asked: {str(r[1])[:200]} -> {answer}")
+            who = {
+                "head_trader": "you asked",
+                "researcher": "the Researcher's own idea",
+                "floor_meeting": "asked at the floor meeting",
+            }.get(str(r[4]), f"asked by {r[4]}")
+            lines.append(f"- #{r[0]} [{r[2]}] {who}: {str(r[1])[:200]} -> {answer}")
         return "\n".join(lines) or "- none yet"
 
     def _skill_lines(self) -> str:
