@@ -299,7 +299,7 @@ def test_it_can_ask_the_researcher_and_is_shown_the_answers_and_the_tested_skill
     assert said == [f"Asked the Researcher: {ask}"]
     told = fake.requests[0].messages[0]["content"]
     assert "Researcher's answers:\n- none yet" in told and "Tested skills:\n- none yet" in told
-    assert "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 6
+    assert "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 7
     # two waiting is the most; three in a day is the most
     assert head.ask_researcher({"question": "Does a London breakout work?"})["status"] == "asked"
     third = head.ask_researcher({"question": "Does fading a spike work?"})
@@ -475,7 +475,7 @@ def test_it_reads_buying_against_selling_and_is_told_how_active_it_has_been():
     assert lv["today_low"]["away_usd"] <= 0 <= lv["today_high"]["away_usd"]
     told = fake.requests[0].messages[0]["content"]
     assert "Your activity: 0 waits in a row, 0 entries today" in told
-    assert "get_pressure" in head.spec.system_prompt.text and head.spec.system_prompt.version == 6
+    assert "get_pressure" in head.spec.system_prompt.text and head.spec.system_prompt.version == 7
     said = [r[0] for r in conn.execute("SELECT text FROM agent_activity WHERE kind='look'")]
     assert said == ["Reading who is pushing: buyers or sellers"]
     fake.script("standard", [WAIT])
@@ -520,3 +520,23 @@ def test_rechecks_do_not_pile_up_as_alarms_and_alarms_go_with_a_closed_position(
         "SELECT text FROM agent_activity WHERE kind='wake' ORDER BY id DESC LIMIT 1"
     ).fetchone()[0]
     assert "a position was closed" in woken and "your 2 alarms were cleared with it" in woken
+
+
+def test_reading_the_market_again_and_again_in_one_look_is_stopped():
+    """Found 2026-11-30: twelve get_market calls in one run, then the turn limit and no decision."""
+    head, _gw, fake, conn, _clock = _head()
+    fake.script(
+        "standard",
+        [ToolCall(k, "get_market", {}) for k in ("a", "b", "c")] + [WAIT],
+    )
+    assert head.step(state()) == "wait"
+    res = _tool_results(fake)
+    assert '"bid"' in res["b"]["content"]
+    assert (
+        '"status": "closed"' in res["c"]["content"] and "decision JSON now" in res["c"]["content"]
+    )
+    fake.script("standard", [ToolCall("d", "get_market", {}), WAIT])  # a new look: open again
+    head.next_check_ms = 0
+    head.last_run_ms = 0
+    head.step(state())
+    assert '"bid"' in _tool_results(fake)["d"]["content"]
