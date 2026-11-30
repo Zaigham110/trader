@@ -236,6 +236,7 @@ class BrainService:
         # triggered cycle runs in the same tick.
         self._watched_bar: int | None = None
         self._researcher_started_ms = -RESEARCHER_START_GAP_MS
+        self._researcher_orphans_checked = False
         self._meeting_started_ms = -MEETING_START_GAP_MS
         self.scheduler.add(Job("bar_watch", self._bar_watch_job, every_seconds=2))
         if self.head.enabled:  # D-098: the Head trader decides; the signal cycle does not run
@@ -597,9 +598,14 @@ class BrainService:
             fail_queued,
             own_idea_step,
             queue_step,
+            requeue_orphans,
         )
 
         now = self.clock_ms()
+        if not self._researcher_orphans_checked:
+            self._researcher_orphans_checked = True
+            if requeue_orphans(self.repo.c):
+                log.warning("researcher: a request lost its process in a restart; queued again")
         if self.provider_name == "anthropic" and self.config_path is not None:
             if own_idea_step(self.repo.c, now, int(self.cfg.head_trader.own_research_per_day)):
                 log.info("researcher: nobody asked, so it tests an idea of its own")

@@ -148,6 +148,18 @@ def fail_queued(conn: sqlite3.Connection, now_ms: int, answer: str) -> int:
     return int(cur.rowcount)
 
 
+def requeue_orphans(conn: sqlite3.Connection) -> int:
+    """Called once when the brain starts. The Researcher runs as a child of the brain, so a
+    request still 'running' then has lost its process: it goes back in the queue instead of
+    blocking all research for two hours (found 2026-11-30, after a restart of the brain)."""
+    try:
+        return conn.execute(
+            "UPDATE research_requests SET status='queued', started_ms=NULL WHERE status='running'"
+        ).rowcount
+    except sqlite3.Error:  # an older database without the table
+        return 0
+
+
 def queue_step(conn: sqlite3.Connection, now_ms: int) -> bool:
     """Called by the brain once a minute. A request left 'running' for over two hours, or left
     'queued' for over three, is marked failed, so the queue cannot jam and nothing is started for

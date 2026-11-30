@@ -537,6 +537,17 @@ def test_the_brain_starts_the_researcher_in_its_own_process_once(tmp_path):
     assert len(started) == 1
     cmd = started[0]
     assert "researcher-run" in cmd and cmd[cmd.index("--provider") + 1] == "anthropic"
+    # found 2026-11-30: the brain was restarted while a test ran, its request stayed 'running'
+    # with no process and blocked all research. A new brain puts it back in the queue.
+    conn.execute("UPDATE research_requests SET status='running', started_ms=?", (now["ms"],))
+    again: list[list[str]] = []
+    fresh = BrainService(
+        cfg, Repo(conn), gateway=None, provider=FakeProvider(), clock_ms=lambda: now["ms"],
+        config_path="config/demo.yaml", spawn=again.append,
+    )  # fmt: skip
+    fresh.provider_name = "anthropic"
+    fresh._researcher_job()
+    assert len(again) == 1
     assert cmd[cmd.index("--db") + 1].endswith("d.sqlite")
     assert cmd[cmd.index("--config") + 1] == "config/demo.yaml"
     # it was taken: nothing more to start while it runs
