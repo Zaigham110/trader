@@ -16,7 +16,7 @@
                research: "News desk", gateway: "Risk desk", brain: "Floor manager", nightly_review: "Night analyst", strategy_ideas: "Idea desk",
                daily_brief: "Briefing", chat: "Assistant"};
   const SPEAK_MS = 9000;  // how long a line said at the meeting stays over a desk
-  const W = 1240, H = 770, ASLEEP_MS = 30 * 60000;
+  const W = 1240, H = 792, ASLEEP_MS = 30 * 60000;
 
   function ago(ms, now) {
     if (!ms) return "never";
@@ -79,14 +79,16 @@
       S.st[key] = st;
     }
   }
-  function fit() {  // the office is drawn at 1240 x 770 and scaled to the window
+  function fit() {  // the office is drawn at 1240 x 792 and scaled to the window
     const wrap = $("scene-wrap"), scene = $("scene");
     let sizer = wrap.querySelector(".sizer");
     if (!sizer) { sizer = el("div", "sizer"); wrap.insertBefore(sizer, scene); wrap.style.position = "relative"; scene.style.position = "absolute"; scene.style.left = "0"; scene.style.top = "0"; }
-    const fitS = wrap.clientWidth / W, s = Math.max(0.55, Math.min(1.35, fitS));
+    const fitS = wrap.clientWidth / W, s = Math.max(0.55, Math.min(2, fitS));
     scene.style.setProperty("--s", s.toFixed(5));
     wrap.style.overflowX = s > fitS ? "auto" : "hidden";  // only a phone has to scroll sideways
     sizer.style.width = Math.floor(W * s) + "px"; sizer.style.height = Math.round(H * s) + "px";
+    // on a wide screen the mind and the log stand beside the office, as tall as it is
+    $("rail").style.height = matchMedia("(min-width:1500px)").matches ? Math.round(H * s) + 2 + "px" : "";
   }
   function setStation(key, state, name, small, bubble, info) {
     const st = S.st[key]; if (!st) return;
@@ -203,6 +205,29 @@
     const day = $("t-day");
     day.textContent = signed(t.day_pnl);
     day.className = t.day_pnl > 0 ? "pos" : t.day_pnl < 0 ? "neg" : "";
+  }
+  function tape(d) {  // the strip along the wall
+    const t = d.tick, h = d.head, items = [];
+    if (t && t.bid != null) {
+      items.push(["XAUUSD " + f2(t.bid), S.tapeBid == null || t.bid === S.tapeBid ? "" : t.bid > S.tapeBid ? "up" : "dn"]);
+      S.tapeBid = t.bid;
+      if (t.spread_pips != null) items.push(["SPREAD " + Math.round(t.spread_pips) + " PIPS", ""]);
+      items.push(["MARKET " + String(t.session || "").replace("_", " "), ""]);
+      items.push(["EQUITY " + f2(t.equity), ""]);
+      items.push(["TODAY " + signed(t.day_pnl), t.day_pnl > 0 ? "up" : t.day_pnl < 0 ? "dn" : ""]);
+    }
+    if (h.decision) items.push(["HEAD TRADER: " + (h.decision.action === "enter" ? "ENTER " + h.decision.side : h.decision.action.replace("_", " ")).toUpperCase(), ""]);
+    items.push(["LOOKS TODAY " + h.runs_today, ""]);
+    items.push(["OPEN POSITIONS " + d.positions.length, ""]);
+    for (const r of (d.scoreboard ? d.scoreboard.rows : [])) items.push([r.name.toUpperCase() + " " + (r.net_usd > 0 ? "+" : r.net_usd < 0 ? "−" : "") + "$" + f2(Math.abs(r.net_usd)), r.net_usd > 0 ? "up" : r.net_usd < 0 ? "dn" : ""]);
+    items.push(["AI COST TODAY $" + Number(d.ai_cost_today).toFixed(2), ""]);
+    const key = items.map(i => i.join("/")).join("|");
+    if (key === S.tapeKey) return;
+    S.tapeKey = key;
+    for (const id of ["tape-a", "tape-b"]) {  // twice, so the strip can run round without a gap
+      const host = $(id); host.textContent = "";
+      for (const [text, cls] of items) host.appendChild(el("i", cls || null, text));
+    }
   }
   function score(d) {
     const sb = d.scoreboard, host = $("score");
@@ -481,7 +506,7 @@
       const d = await r.json();
       S.fails = 0; S.data = d; S.skew = d.now_ms - Date.now();
       if (!d.head.working && !d.activity.length && Date.now() - S.saidAt > 14000) S.runActivity = "";
-      ticker(d); feed(d, first); office(d); meeting(d); head(d); score(d); alarms(d); notes(d); meetings(d); trades(d); levels(d); liveCandle();
+      ticker(d); tape(d); feed(d, first); office(d); meeting(d); head(d); score(d); alarms(d); notes(d); meetings(d); trades(d); levels(d); liveCandle();
     } catch (e) {
       if (++S.fails >= 3) { $("live").className = "live off"; $("live-t").textContent = "dashboard not answering"; }
     }

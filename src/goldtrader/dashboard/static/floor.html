@@ -20,6 +20,7 @@
   </div>
 </header>
 
+<div class="stage" id="stage">
 <div class="scene-wrap" id="scene-wrap">
   <div class="scene" id="scene" aria-label="The office">
     <!-- the back wall -->
@@ -47,6 +48,7 @@
         <div class="board-t">Scoreboard <span id="score-since"></span></div>
         <div class="score" id="score"></div>
       </div>
+      <div class="tape" aria-hidden="true"><div class="tape-run"><span id="tape-a"></span><span id="tape-b"></span></div></div>
     </div>
 
     <!-- the floor: the desks are placed by floor.js -->
@@ -59,14 +61,14 @@
       </div>
       <div class="door" id="door"><div class="door-leaf"></div><span>Broker</span></div>
       <div class="shelf" id="shelf"><i></i><i></i><i></i><span>Notebook</span></div>
+      <div class="coffee"><i class="cm"></i><i class="cup"></i><b></b><b></b><b></b><span>Coffee</span></div>
+      <div class="plant p3"><i></i></div><div class="plant p4"><i></i></div>
       <div class="plant p1"><i></i></div><div class="plant p2"><i></i></div>
     </div>
   </div>
 </div>
-
-<main class="floor">
-  <section class="col">
-    <article class="panel mind" id="head">
+<aside class="rail" id="rail">
+  <article class="panel mind" id="head">
       <div class="panel-head"><h2>The Head trader's mind</h2><span class="count" id="h-when"></span></div>
       <p class="state" id="h-state">Waiting for the first report</p>
       <div class="now" id="h-now" hidden><span class="dots"><i></i><i></i><i></i></span><span id="h-now-t"></span></div>
@@ -77,7 +79,17 @@
         <p class="outcome" id="h-outcome"></p>
       </div>
       <dl class="chips" id="h-record"></dl>
-    </article>
+  </article>
+    <div class="panel log-panel">
+      <div class="panel-head"><h2>Floor log</h2><span class="count" id="log-n"></span></div>
+      <ol class="feed" id="feed" aria-live="polite"></ol>
+      <p class="empty" id="feed-empty">Nothing yet. Each thing the Head trader or the Researcher does appears here as it happens.</p>
+    </div>
+</aside>
+</div>
+
+<main class="floor">
+  <section class="col">
     <article class="panel who" id="who">
       <div class="panel-head"><h2 id="who-name">Click anyone in the office</h2><span class="count" id="who-when"></span></div>
       <p class="who-role" id="who-role">Each desk is one member of the team. Click a desk to see what they do and what they did last.</p>
@@ -85,13 +97,17 @@
       <p class="who-last" id="who-score"></p>
       <p class="who-last" id="who-guide"></p>
     </article>
-  </section>
-
-  <section class="col">
     <div class="panel">
       <div class="panel-head"><h2>Its alarms</h2><span class="count" id="alarm-n"></span></div>
       <div class="alarms" id="alarms"></div>
     </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Last closed trades</h2></div>
+      <div class="trades" id="trades"></div>
+    </div>
+  </section>
+
+  <section class="col">
     <div class="panel">
       <div class="panel-head">
         <h2>Its notebook</h2>
@@ -105,19 +121,8 @@
       <div class="panel-head"><h2>Floor meetings</h2><span class="count" id="mtg-n"></span></div>
       <div class="meetings" id="meetings"></div>
     </div>
-    <div class="panel">
-      <div class="panel-head"><h2>Last closed trades</h2></div>
-      <div class="trades" id="trades"></div>
-    </div>
   </section>
 
-  <aside class="col">
-    <div class="panel log-panel">
-      <div class="panel-head"><h2>Floor log</h2><span class="count" id="log-n"></span></div>
-      <ol class="feed" id="feed" aria-live="polite"></ol>
-      <p class="empty" id="feed-empty">Nothing yet. Each thing the Head trader or the Researcher does appears here as it happens.</p>
-    </div>
-  </aside>
 </main>
 
 <script src="/vendor/lightweight-charts.js"></script>

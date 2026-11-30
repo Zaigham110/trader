@@ -18,7 +18,7 @@
     --gold:#9a6a0a; --gold-soft:rgba(154,106,10,.11); --info:#1f63c9; --info-soft:rgba(31,99,201,.10);
     --up:#047a58; --up-soft:rgba(4,122,88,.11); --down:#cc2b3b; --down-soft:rgba(204,43,59,.10);
     --violet:#6d4fd6; --violet-soft:rgba(109,79,214,.10);
-    --wall:#dfe4ea; --wall2:#d3d9e1; --ground:#c9b99c; --ground2:#bfae90; --wood:#8a6a47; --wood2:#6f5437;
+    --wall:#2c3547; --wall2:#222a39; --ground:#dcc6a2; --ground2:#c8ae86; --wood:#8a6a47; --wood2:#6f5437;
     --chair:#59626f; --metal:#7c8795;
     color-scheme:light;
   }
@@ -49,14 +49,27 @@ h1{font-size:18px;font-weight:600}
 .mini-l{font-size:11.5px;color:var(--faint)}
 
 /* =====================================================================================
-   THE OFFICE. Drawn at 1240 x 770 and scaled to the window by floor.js (--s).
+   THE OFFICE. Drawn at 1240 x 792 and scaled to the window by floor.js (--s).
    ===================================================================================== */
 .scene-wrap{overflow-x:auto;overflow-y:hidden;margin:12px 16px 0;border:1px solid var(--line);border-radius:12px;background:var(--wall2)}
-.scene{position:relative;width:1240px;height:770px;transform-origin:0 0;transform:scale(var(--s,1));overflow:hidden;border-radius:12px}
+.scene{position:relative;width:1240px;height:792px;transform-origin:0 0;transform:scale(var(--s,1));overflow:hidden;border-radius:12px}
 
 /* ---- wall ---- */
-.wall{position:absolute;left:0;top:0;width:100%;height:236px;background:linear-gradient(180deg,var(--wall2),var(--wall));border-bottom:6px solid var(--line2);display:flex;gap:22px;padding:16px 22px;align-items:stretch}
-.board{flex:0 0 290px;background:var(--panel);border:1px solid var(--line2);border-radius:8px;padding:10px 12px;box-shadow:0 6px 0 -3px rgba(0,0,0,.25)}
+.wall{position:absolute;left:0;top:0;width:100%;height:258px;border-bottom:6px solid var(--wood2);display:flex;gap:22px;padding:16px 22px 40px;align-items:stretch;
+  background:
+    radial-gradient(ellipse 190px 150px at 167px 0,rgba(255,236,190,.20),transparent 70%),
+    radial-gradient(ellipse 320px 150px at 620px 0,rgba(255,236,190,.20),transparent 70%),
+    radial-gradient(ellipse 190px 150px at 1073px 0,rgba(255,236,190,.20),transparent 70%),
+    repeating-linear-gradient(90deg,transparent 0 154px,rgba(0,0,0,.14) 154px 155px),
+    linear-gradient(180deg,var(--wall2),var(--wall))}
+/* the tape along the wall: the same facts as the boards, moving */
+.tape{position:absolute;left:0;right:0;bottom:0;height:26px;background:#07090d;border-top:1px solid #000;box-shadow:inset 0 0 12px rgba(0,0,0,.8);overflow:hidden;white-space:nowrap}
+.tape-run{display:inline-flex;height:100%;align-items:center;animation:tape 60s linear infinite;will-change:transform}
+.tape-run>span{display:inline-flex;align-items:center}
+.tape-run i{font:600 12.5px/1 ui-monospace,Consolas,monospace;font-style:normal;color:#e3b04b;letter-spacing:.04em;padding:0 16px;text-shadow:0 0 8px rgba(227,176,75,.55)}
+.tape-run i.up{color:#2fd6a0;text-shadow:0 0 8px rgba(47,214,160,.55)} .tape-run i.dn{color:#ff7a86;text-shadow:0 0 8px rgba(255,122,134,.55)}
+.tape-run i::after{content:"\25C6";margin-left:32px;color:#3a4250;text-shadow:none;font-size:9px}
+.board{flex:0 0 290px;background:var(--panel);border:1px solid var(--line2);border-radius:8px;padding:10px 12px;box-shadow:0 6px 0 -3px rgba(0,0,0,.35),0 14px 26px rgba(0,0,0,.30)}
 .board-t{font-size:12px;color:var(--faint);font-weight:600;display:flex;justify-content:space-between;gap:8px}
 .board-t span{font-weight:400}
 .big{font:700 40px/1.15 var(--sans);font-variant-numeric:tabular-nums;border-radius:8px;padding:0 6px;margin:2px 0 6px -6px;transition:background-color .9s ease,color .9s ease;display:inline-block}
@@ -87,15 +100,26 @@ h1{font-size:18px;font-weight:600}
 .sc-row.lead .sc-name::after{content:"ahead";margin-left:8px;font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:999px;background:var(--up-soft);color:var(--up)}
 
 /* ---- ground ---- */
-.ground{position:absolute;left:0;top:236px;width:100%;height:534px;
+.ground{position:absolute;left:0;top:258px;width:100%;height:534px;
   background:
-    repeating-linear-gradient(90deg,transparent 0 123px,rgba(0,0,0,.07) 123px 124px),
-    repeating-linear-gradient(0deg,transparent 0 57px,rgba(0,0,0,.07) 57px 58px),
+    repeating-linear-gradient(0deg,transparent 0 43px,rgba(0,0,0,.11) 43px 44px),
+    repeating-linear-gradient(90deg,transparent 0 247px,rgba(0,0,0,.06) 247px 248px),
+    repeating-linear-gradient(90deg,rgba(255,255,255,.035) 0 62px,transparent 62px 124px),
     linear-gradient(180deg,var(--ground2),var(--ground))}
-.rug{position:absolute;left:450px;top:30px;width:340px;height:190px;border-radius:50%;background:radial-gradient(ellipse at center,rgba(227,176,75,.16),rgba(227,176,75,.03) 70%,transparent 72%)}
+/* light falls from the wall; the corners are darker */
+.ground::before{content:"";position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 34px 40px -22px rgba(0,0,0,.42),inset 0 0 130px rgba(0,0,0,.16)}
+.rug{position:absolute;left:428px;top:8px;width:384px;height:372px;border-radius:20px;background:rgba(44,66,110,.20);box-shadow:inset 0 0 0 4px rgba(227,176,75,.38),inset 0 0 0 9px rgba(44,66,110,.14),inset 0 0 0 11px rgba(227,176,75,.20)}
+.coffee{position:absolute;left:578px;top:424px;width:84px;height:40px;border-radius:5px;background:linear-gradient(180deg,var(--wood),var(--wood2));box-shadow:0 7px 0 -1px rgba(0,0,0,.28),0 24px 18px -8px rgba(0,0,0,.30)}
+.coffee .cm{position:absolute;left:10px;top:-30px;width:28px;height:32px;border-radius:5px 5px 2px 2px;background:#2a2f38;border:2px solid var(--metal)}
+.coffee .cm::after{content:"";position:absolute;left:4px;top:4px;width:5px;height:5px;border-radius:50%;background:var(--up);animation:beat 2s ease-out infinite;color:rgba(34,185,138,.6)}
+.coffee .cup{position:absolute;left:50px;top:-10px;width:12px;height:11px;border-radius:2px 2px 5px 5px;background:var(--paper)}
+.coffee b{position:absolute;left:53px;top:-20px;width:2px;height:9px;border-radius:2px;background:var(--dim);opacity:0;animation:steam 2.6s ease-out infinite}
+.coffee b:nth-of-type(2){left:57px;animation-delay:.9s}.coffee b:nth-of-type(3){left:55px;animation-delay:1.7s}
+.coffee span{position:absolute;left:50%;top:100%;transform:translateX(-50%);margin-top:9px;font-size:11px;color:var(--dim);white-space:nowrap}
 .plant{position:absolute;width:26px;height:22px;border-radius:4px 4px 8px 8px;background:#7a4b2c}
 .plant i{position:absolute;left:-9px;top:-30px;width:44px;height:36px;border-radius:50% 50% 46% 46%;background:radial-gradient(circle at 35% 40%,#3fae78,#1f7a52);animation:sway 5s ease-in-out infinite;transform-origin:50% 100%}
-.plant.p1{left:14px;top:14px} .plant.p2{left:1196px;top:14px}
+.plant.p1{left:14px;top:14px} .plant.p2{left:1196px;top:14px} .plant.p3{left:14px;top:500px} .plant.p4{left:700px;top:440px}
+.plant{box-shadow:0 14px 10px -6px rgba(0,0,0,.30)}
 .shelf{position:absolute;left:432px;top:2px;width:70px;height:54px;border:3px solid var(--wood2);border-top-width:5px;background:var(--wood);border-radius:3px;display:flex;align-items:flex-end;gap:3px;padding:0 5px 3px}
 .shelf i{flex:1;border-radius:2px 2px 0 0;background:var(--info);height:26px}
 .shelf i:nth-child(2){background:var(--gold);height:34px} .shelf i:nth-child(3){background:var(--violet);height:22px}
@@ -134,11 +158,18 @@ h1{font-size:18px;font-weight:600}
 .arm{position:absolute;top:34px;width:11px;height:30px;border-radius:6px;background:var(--c,#4b6fb5);transform-origin:50% 4px;z-index:3}
 .arm::after{content:"";position:absolute;left:1px;bottom:-3px;width:9px;height:9px;border-radius:50%;background:var(--skin)}
 .arm.l{left:1px;transform:rotate(18deg)}.arm.r{right:1px;transform:rotate(-18deg)}
-.dk{position:relative;z-index:4;width:138px;height:30px;margin:-12px auto 0;border-radius:6px;background:linear-gradient(180deg,var(--wood),var(--wood2));box-shadow:0 7px 0 -1px rgba(0,0,0,.28)}
+.dk{position:relative;z-index:4;width:138px;height:30px;margin:-12px auto 0;border-radius:6px;background:linear-gradient(180deg,var(--wood),var(--wood2));box-shadow:0 7px 0 -1px rgba(0,0,0,.28),0 30px 18px -10px rgba(0,0,0,.30)}
 .dk::before,.dk::after{content:"";position:absolute;top:100%;width:7px;height:16px;background:var(--wood2)}
 .dk::before{left:9px}.dk::after{right:9px}
 .mon{position:absolute;left:9px;top:-24px;width:40px;height:28px;border-radius:4px;background:#0b0e13;border:2px solid var(--metal);overflow:hidden}
 .mon::before{content:"";position:absolute;inset:3px;border-radius:2px;background:repeating-linear-gradient(180deg,rgba(91,156,245,.18) 0 2px,transparent 2px 5px);opacity:.35}
+.mon::after{content:"";position:absolute;left:4px;right:4px;bottom:3px;height:16px;opacity:.75;
+  background:linear-gradient(#22b98a,#22b98a) 0 100%/4px 7px no-repeat,linear-gradient(#f6626f,#f6626f) 7px 100%/4px 5px no-repeat,
+    linear-gradient(#22b98a,#22b98a) 14px 100%/4px 11px no-repeat,linear-gradient(#22b98a,#22b98a) 21px 100%/4px 14px no-repeat,
+    linear-gradient(#f6626f,#f6626f) 28px 100%/4px 9px no-repeat}
+.st.idle .mon{box-shadow:0 0 9px rgba(91,156,245,.45)}
+.st.working .mon::after{animation:bars 1s steps(2) infinite}
+.st.asleep .mon::after,.st.off .mon::after{opacity:.12}
 .mon2{left:auto;right:9px}
 .kb{position:absolute;left:50%;top:6px;width:38px;height:9px;margin-left:-19px;border-radius:2px;background:#2a2f38}
 .mug{position:absolute;right:54px;top:-7px;width:9px;height:10px;border-radius:2px 2px 4px 4px;background:var(--paper)}
@@ -212,7 +243,18 @@ h1{font-size:18px;font-weight:600}
 /* =====================================================================================
    BELOW THE OFFICE: the detail
    ===================================================================================== */
-.floor{display:grid;grid-template-columns:minmax(300px,380px) minmax(0,1fr) minmax(300px,380px);gap:12px;padding:12px 16px 28px;align-items:start}
+/* the office and, beside it, what is being thought and said right now */
+.stage .scene-wrap{margin:12px 16px 0}
+.rail{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin:12px 16px 0;align-items:start;min-width:0}
+.rail .log-panel{max-height:440px}
+@media (min-width:1500px){
+  .stage{display:grid;grid-template-columns:minmax(0,max(900px,calc((100vh - 92px) * 1.5657))) minmax(380px,1fr);gap:12px;margin:12px 16px 0;align-items:start}
+  .stage .scene-wrap{margin:0}
+  .rail{display:flex;flex-direction:column;margin:0;min-height:0}
+  .rail .mind{flex:0 0 auto;max-height:52%;overflow:auto}
+  .rail .log-panel{flex:1 1 0;min-height:0;max-height:none}
+}
+.floor{display:grid;grid-template-columns:minmax(320px,460px) minmax(0,1fr);gap:12px;padding:12px 16px 28px;align-items:start}
 .col{display:flex;flex-direction:column;gap:12px;min-width:0}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
 .panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap}
@@ -320,16 +362,18 @@ h1{font-size:18px;font-weight:600}
 @keyframes scroll{to{background-position:0 5px}}
 @keyframes zz{0%{transform:translate(0,6px);opacity:0}30%{opacity:1}100%{transform:translate(8px,-14px);opacity:0}}
 @keyframes sway{0%,100%{transform:rotate(-3deg)}50%{transform:rotate(3deg)}}
+@keyframes tape{to{transform:translateX(-50%)}}
+@keyframes steam{0%{transform:translateY(4px) scaleY(.6);opacity:0}30%{opacity:.7}100%{transform:translateY(-12px) scaleY(1.2);opacity:0}}
+@keyframes bars{50%{transform:scaleY(.72);transform-origin:50% 100%}}
 @keyframes thump{0%{transform:scale(1)}40%{transform:scale(1.12)}100%{transform:scale(1)}}
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
 
 /* ---------- smaller screens ---------- */
-@media (max-width:1180px){
-  .floor{grid-template-columns:minmax(280px,360px) minmax(0,1fr)}
-  .floor>aside{grid-column:1/-1}
+@media (max-width:900px){
+  .floor{grid-template-columns:minmax(0,1fr);padding:10px 16px 24px}
+  .rail{grid-template-columns:minmax(0,1fr)}
 }
 @media (max-width:760px){
-  .floor{grid-template-columns:minmax(0,1fr);padding:10px 16px 24px}
-  .scene-wrap{margin:10px 16px 0}
+  .stage .scene-wrap{margin:10px 16px 0}
   .chips{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
