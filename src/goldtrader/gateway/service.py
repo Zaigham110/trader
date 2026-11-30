@@ -87,6 +87,9 @@ class GatewayService:
         self.flags = GatewayFlags()
         self.pnl = PnLTracker()
         self.counters = GatewayCounters()
+        self._flatten_wait_until_ms = 0  # no flatten request before this (see `_safety`)
+        self._flatten_refused = 0
+        self._flatten_session: SessionState | None = None
         self._lock = threading.RLock()
         self.on_step = None  # called after every loop step (the watchdog's heartbeat, D-065)
         self._snapshot: Snapshot | None = None
@@ -358,10 +361,29 @@ class GatewayService:
             in (SessionState.PRE_BREAK_BUFFER, SessionState.CLOSE_ONLY, SessionState.CLOSED)
             and not self.flags.kill_switch
         ):
-            if snap.market.trade_mode != K.SYMBOL_TRADE_MODE_DISABLED:
-                self.engine.close_all("session_flatten")
+            if snap.session is not self._flatten_session:  # a new state: ask at once
+                self._flatten_session = snap.session
+                self._flatten_wait_until_ms = 0
+                self._flatten_refused = 0
+            if (
+                snap.market.trade_mode != K.SYMBOL_TRADE_MODE_DISABLED
+                and now >= self._flatten_wait_until_ms
+            ):
+                results = self.engine.close_all("session_flatten")
                 c.flattens += 1
                 acted = True
+                if results and not any(x.status == "executed" for x in results):
+                    # The broker refuses (market closed). Found 2026-11-30: a short left open by
+                    # an early holiday close was asked to close every 5 seconds all weekend,
+                    # 27,380 refused requests. Wait longer after each refusal: up to 1 minute
+                    # while closes are still expected, 15 minutes once the market is closed.
+                    self._flatten_refused += 1
+                    cap = 900_000 if snap.session is SessionState.CLOSED else 60_000
+                    wait = min(cap, 5_000 * 2 ** min(self._flatten_refused, 8))
+                    self._flatten_wait_until_ms = now + wait
+                else:
+                    self._flatten_wait_until_ms = 0
+                    self._flatten_refused = 0
         # 2. drawdown kill
         base = (
             snap.account.live_start_equity

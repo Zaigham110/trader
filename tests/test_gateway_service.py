@@ -499,3 +499,37 @@ def test_a_bundle_can_have_its_own_trailing_distance_or_none():
         assert client.positions_get()[0].sl == pos.sl and svc.counters.stop_trails == 0
     finally:
         svc.stop()
+
+
+def test_a_refused_flatten_is_not_asked_again_every_five_seconds():
+    """Found 2026-11-30: 27,380 refused close requests over one weekend, one every 5 seconds."""
+    from types import SimpleNamespace
+
+    svc, client, clock, _ = _service()
+    try:
+        _open(svc, client, clock, "short")
+        real, calls = svc.engine.close_all, []
+
+        def refused(reason, *a, **k):
+            calls.append(clock.ms)
+            return [SimpleNamespace(status="failed")]
+
+        svc.engine.close_all = refused
+        clock.ms = int(datetime(2026, 1, 17, 12, 0, tzinfo=UTC).timestamp() * 1000)  # Saturday
+        for _ in range(1440):  # two hours of 5-second steps
+            clock.advance(5)
+            client.set_price(4000.0, 4000.2, clock.ms)
+            snap = svc.step()
+        assert snap.session is SessionState.CLOSED
+        assert 3 <= len(calls) <= 16, len(calls)
+        assert calls[-1] - calls[-2] == 900_000  # settled at one request in 15 minutes
+        # the session changes (Sunday, closes allowed again): asked at once, and it goes through
+        svc.engine.close_all = real
+        clock.ms = int(datetime(2026, 1, 18, 23, 2, tzinfo=UTC).timestamp() * 1000)
+        client.set_price(4000.0, 4000.2, clock.ms)
+        snap = svc.step()
+        assert snap.session is not SessionState.CLOSED
+        if snap.session is not SessionState.OPEN:
+            assert client.positions_get() == []
+    finally:
+        svc.stop()

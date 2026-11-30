@@ -388,7 +388,7 @@
     for (const a of d.activity) {
       if (a.id <= S.lastId) continue;
       S.lastId = a.id;
-      const li = el("li", "ev " + a.kind + (first ? "" : " new"));
+      const li = el("li", "ev k-" + a.kind + (first ? "" : " new"));
       li.appendChild(el("span", "ev-k", KIND[a.kind] || a.kind.toUpperCase()));
       const text = el("span", "ev-t"); li.appendChild(text);
       const mine = !a.agent || a.agent === "head_trader";  // only its lines move the Head trader's desk
