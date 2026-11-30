@@ -603,11 +603,16 @@ def test_the_owners_hand_placed_trade_is_not_its_loss_and_refused_orders_are_not
     told = fake.requests[-1].messages[0]["content"]
     assert "0 entries today" in told and "1 more orders were refused" in told
     assert "Your own closed trades today" not in told and "not only yours" in told
-    # three waits and no price alarm: it is told to act or arm one
+    # a row of waits with no price alarm
     conn.execute("UPDATE agent_alarms SET status='cancelled'")
     for _ in range(3):
         head.next_check_ms = 0
         head.last_run_ms = 0
         fake.script("standard", [WAIT])
         head.step(state())
-    assert "have NO price alarm set" in fake.requests[-1].messages[0]["content"]
+    # telling it was not enough, so the desk arms the last hour's range itself
+    desk = conn.execute(
+        "SELECT kind, value, reason FROM agent_alarms WHERE status='active' ORDER BY id"
+    ).fetchall()
+    assert desk and all("Set by the desk" in r[2] for r in desk)
+    assert all(r[1] > 4000.2 + 1 if r[0] == "price_above" else r[1] < 4000.0 - 1 for r in desk)

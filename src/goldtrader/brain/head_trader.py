@@ -397,6 +397,7 @@ class HeadTrader:
             return f"run {run.status}"
         sleep_minutes = self._sleep_minutes(out, state)
         self.next_check_ms = self.clock_ms() + sleep_minutes * 60_000
+        self._desk_alarms(out, state)
         what = out.action if out.action != "enter" else f"enter {out.side}"
         self.say("decision", f"Decided to {what.replace('_', ' ')}: {out.thesis}")
         try:
@@ -417,6 +418,49 @@ class HeadTrader:
         self.say("sleep", f"Next look in {sleep_minutes} minutes", self.next_check_ms)
         log.info("head trader (%s): %s -> %s", why, out.action, outcome)
         return outcome
+
+    def _desk_alarms(self, out: HeadDecision, state: GatewayState) -> None:
+        """A wait with no price alarm leaves only the clock to wake it. Found 2026-11-30: told
+        three ways to set an alarm when it waits, it still waited 17 looks without one while
+        gold moved 50 USD. So the desk arms the last hour's high and low itself."""
+        if out.action != "wait" or state.positions or not state.entries_allowed:
+            return
+        if str(state.session) != "OPEN" or state.bid is None or state.ask is None:
+            return
+        last = self.c.execute(
+            "SELECT action FROM proposals WHERE bot=? ORDER BY created_ms DESC LIMIT 2", (AGENT,)
+        ).fetchall()
+        if len(last) < 2 or any(r[0] != "wait" for r in last):
+            return  # one wait is a decision; a row of them without an alarm is the fault
+        armed = self.c.execute(
+            "SELECT COUNT(*) FROM agent_alarms WHERE agent=? AND status='active' AND kind != 'time'",
+            (AGENT,),
+        ).fetchone()[0]
+        if armed:
+            return
+        try:
+            hour = self.get_pressure({})["by_minutes"]["60"]
+        except Exception:  # noqa: BLE001 - no candles to read a range from
+            return
+        for kind, level, word in (
+            ("price_above", float(hour["high"]), "high"),
+            ("price_below", float(hour["low"]), "low"),
+        ):
+            away = level - float(state.ask) if kind == "price_above" else float(state.bid) - level
+            if away < 1.0:
+                continue  # it would fire at once
+            self.c.execute(
+                "INSERT INTO agent_alarms(agent, created_ms, kind, value, reason) VALUES (?,?,?,?,?)",
+                (
+                    AGENT,
+                    self.clock_ms(),
+                    kind,
+                    level,
+                    f"Set by the desk because you waited without an alarm: the last hour's {word} "
+                    "is being broken. Decide whether to follow the break or fade it",
+                ),
+            )
+            self.say("alarm", f"The desk set an alarm at the last hour's {word}, {level:,.2f}")
 
     def _sleep_minutes(self, out: HeadDecision, state: GatewayState) -> int:
         """How long it sleeps. With the market open for entries and nothing decided but to wait
