@@ -1,0 +1,129 @@
+"""The setup factory (2026-12-02): it finds an edge that is there, passes nothing on noise, counts
+every try and rations the unseen years."""
+
+from __future__ import annotations
+
+import json
+import random
+
+import numpy as np
+import pandas as pd
+
+from goldtrader.brain import setups as tester
+from goldtrader.brain.setups import SetupSpec
+from goldtrader.db import connect, migrate
+from goldtrader.research import factory
+
+START = 1_736_121_600  # Mon 2025-01-06 00:00 UTC
+NOW = 1_796_000_000_000
+
+
+def _frame(days: int, seed: int, drift: float) -> pd.DataFrame:
+    """1-minute candles of a random walk; with `drift`, price also climbs between 07 and 12 UTC."""
+    rng = np.random.default_rng(seed)
+    n = days * 1440
+    t = START + np.arange(n) * 60
+    step = rng.normal(0.0, 0.25, n)
+    hour = (t % 86400) // 3600
+    step = step + np.where((hour >= 7) & (hour < 12), drift, 0.0)
+    close = 3000.0 + np.cumsum(step)
+    open_ = np.concatenate([[3000.0], close[:-1]])
+    wick = np.abs(rng.normal(0.0, 0.1, n))
+    high, low = np.maximum(open_, close) + wick, np.minimum(open_, close) - wick
+    half = 0.08
+    out = {"time": t, "ticks": rng.integers(20, 80, n)}
+    for k, v in (("open", open_), ("high", high), ("low", low), ("close", close)):
+        out[f"bid_{k}"], out[f"ask_{k}"] = v - half, v + half
+    return pd.DataFrame(out)
+
+
+def _db():
+    conn = connect(None)
+    migrate(conn)
+    return conn
+
+
+def test_the_new_conditions_select_the_right_candles():
+    df = _frame(6, 1, 0.0)
+    a = tester.arrays(df)
+    base = {"name": "abc", "side": "long", "stop_atr": 2.0, "target_r": 1.0}
+    monday = tester.mask(SetupSpec(**base, weekdays=(0,)), a)
+    days = ((a["time"] // 86400) + 3) % 7
+    assert monday.any() and set(days[monday]) == {0}
+    above = tester.mask(SetupSpec(**base, prev_day="above_high"), a)
+    assert above.any() and (a["close"][above] > a["prev_high"][above]).all()
+    lower = tester.mask(SetupSpec(**base, prev_day="inside_lower"), a)
+    assert not (above & lower).any()
+    tight = tester.mask(SetupSpec(**base, spread_atr_max=0.01), a)
+    assert not tight.any()  # the spread is never that small against the ATR
+    assert tester.mask(SetupSpec(**base, move_1440="up"), a)[:1440].sum() == 0  # needs a day
+
+
+def test_a_planted_edge_is_found_confirmed_on_unseen_data_and_stored():
+    conn = _db()
+    conn.execute(
+        "INSERT INTO company_settings(key, value_json, at_ms, by) VALUES ('factory_focus', ?, ?, 'x')",
+        (json.dumps({"side": "long", "hour_from": 7, "hour_to": 12}), NOW),
+    )
+    said: list[str] = []
+    out = factory.run(
+        conn,
+        _frame(50, 2, 0.06),
+        lambda: _frame(40, 3, 0.06),
+        tries=12,
+        seed=5,
+        now_ms=NOW,
+        say=said.append,
+    )
+    assert out["tested"] >= 6 and out["tried_all"] == out["tested"]
+    assert out["screened"] >= 1
+    assert 1 <= out["unseen_checked"] <= factory.UNSEEN_PER_NIGHT  # the unseen years are rationed
+    assert out["passed"] >= 1 and any("PASSES" in s for s in said)
+    row = conn.execute(
+        "SELECT agent, spec_json, result_json FROM setups WHERE passes=1 ORDER BY id LIMIT 1"
+    ).fetchone()
+    spec, res = SetupSpec(**json.loads(row[1])), json.loads(row[2])
+    assert row[0] == "factory" and spec.side == "long" and (spec.hour_from, spec.hour_to) == (7, 12)
+    assert res["unseen"]["ok"] and res["stress_mean_r"] > 0 and res["years"]["2025"]["mean_r"] > 0
+    assert "trades" in tester.numbers(res)  # the Head trader can print it
+    # the same night again tries nothing twice, and a pass that stops clearing the tests is dropped
+    again = factory.run(conn, _frame(50, 9, 0.0), None, tries=12, seed=5, now_ms=NOW + 1)
+    assert again["dropped"] >= 1
+    assert conn.execute("SELECT COUNT(*) FROM setups WHERE passes=1").fetchone()[0] == 0
+    assert again["tried_all"] >= out["tried_all"]
+
+
+def test_noise_passes_nothing_and_near_misses_are_kept_for_the_page():
+    conn = _db()
+    out = factory.run(
+        conn, _frame(40, 4, 0.0), lambda: _frame(30, 5, 0.0), tries=25, seed=1, now_ms=NOW
+    )
+    assert out["tested"] >= 15 and out["passed"] == 0
+    assert conn.execute("SELECT COUNT(*) FROM setups WHERE passes=1").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM factory_tried").fetchone()[0] == out["tested"]
+    assert out["best"] is not None and out["best"]["why_not"]
+    assert (
+        json.loads(
+            conn.execute(
+                "SELECT value_json FROM company_settings WHERE key='factory_last'"
+            ).fetchone()[0]
+        )["tested"]
+        == out["tested"]
+    )
+
+
+def test_generated_setups_are_valid_and_a_mutation_is_a_neighbour():
+    rng = random.Random(3)
+    made = [factory.make(rng) for _ in range(200)]
+    assert len({tester.spec_key(s) for s in made}) > 150
+    assert all(3 <= len(s.name) <= 60 for s in made)
+    parent = made[0]
+    kids = [factory.mutate(parent, rng) for _ in range(20)]
+    assert all(k.side == parent.side for k in kids)
+    assert any(tester.spec_key(k) != tester.spec_key(parent) for k in kids)
+    wide = factory.stressed(tester.arrays(_frame(2, 1, 0.0)))
+    plain = tester.arrays(_frame(2, 1, 0.0))
+    assert np.allclose(
+        wide["ask_close"] - wide["bid_close"],
+        (plain["ask_close"] - plain["bid_close"]) * factory.STRESS,
+    )

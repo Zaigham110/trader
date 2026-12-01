@@ -50,6 +50,7 @@ log = logging.getLogger(__name__)
 AGENT = "head_trader"
 BUNDLE = "head_trader"
 FRAME_DAYS = 150
+FACTORY = "factory"  # research/factory.py: setups found by code on the multi-year history
 TIMEFRAMES = (5, 15, 60, 240, 1440)
 
 PROMPT = register(
@@ -474,16 +475,17 @@ class HeadTrader:
     def _passing(self) -> list[tuple[int, SetupSpec, dict[str, Any]]]:
         try:
             rows = self.c.execute(
-                "SELECT id, spec_json, result_json FROM setups WHERE agent=? AND passes=1 "
-                "AND status='active' ORDER BY id",
-                (AGENT,),
+                "SELECT id, spec_json, result_json, agent FROM setups WHERE agent IN (?, ?) "
+                "AND passes=1 AND status='active' ORDER BY id",
+                (AGENT, FACTORY),
             ).fetchall()
         except Exception:  # noqa: BLE001 - an older database without the table
             return []
         out = []
         for r in rows:
             try:
-                out.append((int(r[0]), SetupSpec(**json.loads(r[1])), json.loads(r[2])))
+                res = {**json.loads(r[2]), "_by": str(r[3])}
+                out.append((int(r[0]), SetupSpec(**json.loads(r[1])), res))
             except Exception:  # noqa: BLE001 - a row from an older version of the tester
                 continue
         return out
@@ -542,6 +544,10 @@ class HeadTrader:
             ).fetchone()[0]
         except Exception:  # noqa: BLE001 - an older database without the table
             return ""
+        try:  # the factory's tries count too: they are what makes a lucky pass likely
+            tried += self.c.execute("SELECT COUNT(*) FROM factory_tried").fetchone()[0]
+        except Exception:  # noqa: BLE001 - a database from before the factory
+            pass
         must = bool(self.hc.require_tested_setup)
         lines = [
             "Tested setups (test_setup; "
@@ -560,7 +566,9 @@ class HeadTrader:
             a = None
         for sid, spec, res in passing:
             # a pass goes stale: once a day it is run again on the newest prices
-            if a is not None and now - int(res.get("tested_ms") or 0) > 86_400_000:
+            # (the factory re-checks its own each night, on the multi-year history)
+            mine = res.get("_by") != FACTORY
+            if mine and a is not None and now - int(res.get("tested_ms") or 0) > 86_400_000:
                 res = {**tester.evaluate(spec, self._df(), a), "tested_ms": now}
                 self.c.execute(
                     "UPDATE setups SET result_json=?, tested_ms=?, passes=? WHERE id=?",
@@ -581,8 +589,9 @@ class HeadTrader:
                 continue
             holds = "HOLDS NOW" if a is not None and tester.active(spec, a) else "does not hold now"
             live = f"; live: {n} trades, {total:+.1f} R" if n else "; no live trade yet"
+            src = "" if mine else " (found by the setup factory, confirmed on 2021 to 2023)"
             lines.append(
-                f"- #{sid} PASSES, {holds}: {spec.name}: {tester.describe(spec)}. "
+                f"- #{sid} PASSES{src}, {holds}: {spec.name}: {tester.describe(spec)}. "
                 f"{tester.numbers(res)}{live}"
             )
         if len(lines) == 1:

@@ -2106,6 +2106,75 @@ def lab_run(
     typer.echo(json.dumps(summary, indent=2, default=str))
 
 
+@app.command("setup-factory")
+def setup_factory(
+    config: Path = typer.Option(Path("config/demo.yaml")),
+    db: Path = typer.Option(Path("state/demo.sqlite")),
+    history: Path = typer.Option(Path("state/research_history.sqlite")),
+    unseen: Path = typer.Option(Path("state/research_history_old.sqlite")),
+    tries: int = typer.Option(3000, help="New setups to try in this session"),
+    minutes: float = typer.Option(75.0, help="Stop trying new setups after this long"),
+    seed: int | None = typer.Option(None, help="Default: today's date, so each night differs"),
+) -> None:
+    """The setup factory: try many setups on the 2024-to-now history, stress the survivors with a
+    wider spread, show the best few to the unseen 2021 to 2023 years, and store what passes for
+    the Head trader. Code only: no AI cost. Reads prices; it cannot place an order."""
+    from goldtrader.research import factory, runner
+
+    try:  # hours of backtests must not slow the gateway down
+        import ctypes
+
+        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        k32.SetPriorityClass(k32.GetCurrentProcess(), 0x00004000)  # BELOW_NORMAL
+    except Exception:  # noqa: BLE001 - not Windows, or not allowed
+        pass
+    cfg = _load(config)
+    conn = connect(db)
+    migrate(conn)
+    now = int(datetime.now(tz=UTC).timestamp() * 1000)
+    hist = connect(history)
+    migrate(hist)
+    added = runner.sync_bars(hist, str(db))
+    hist.close()
+    typer.echo(f"factory: {added} new bars added to the research history; loading it")
+    symbol = cfg.account.symbol
+    search = factory.load_frame(history, symbol, factory.UNSEEN_BEFORE_S, None)
+    if search is None:
+        typer.echo("factory: no search history; nothing done", err=True)
+        raise typer.Exit(code=1)
+
+    def say(text: str) -> None:
+        typer.echo("factory: " + text)
+        conn.execute(
+            "INSERT INTO agent_activity(at_ms, agent, kind, text) VALUES (?,?,?,?)",
+            (int(datetime.now(tz=UTC).timestamp() * 1000), "researcher", "note", text),
+        )
+
+    out = factory.run(
+        conn,
+        search,
+        lambda: factory.load_frame(unseen, symbol, None, factory.UNSEEN_BEFORE_S),
+        tries=tries,
+        seed=seed if seed is not None else int(datetime.now(tz=UTC).strftime("%Y%m%d")),
+        now_ms=now,
+        budget_s=minutes * 60,
+        say=say,
+    )
+    best = out.get("best") or {}
+    say(
+        f"The setup factory tried {out['tested']} new setups in {out['seconds'] // 60} minutes "
+        f"({out['tried_all']} in all): {out['screened']} cleared the search years, "
+        f"{out['unseen_checked']} were shown to the unseen years, {out['passed']} passed."
+        + (
+            f" Best by t-value: {best.get('name')} ({best.get('trades')} trades, "
+            f"{float(best.get('mean_r') or 0):+.3f} R, t {best.get('t')})."
+            if best
+            else ""
+        )
+    )
+    typer.echo(json.dumps(out))
+
+
 @app.command("researcher-run")
 def researcher_run(
     config: Path = typer.Option(Path("config/demo.yaml")),

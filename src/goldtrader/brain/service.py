@@ -296,6 +296,10 @@ class BrainService:
         # the company's daily statement: kept fresh for the page, sent to the owner once a day
         self.scheduler.add(Job("company", self._company_job, every_seconds=900))
         self.scheduler.add(Job("daily_report", self._daily_report_job, daily_at_utc="22:50"))
+        if self.head.enabled:
+            # the setup factory: thousands of setups tested by code each evening, in a process
+            # of its own, done before the meeting and the daily report
+            self.scheduler.add(Job("setup_factory", self._factory_job, daily_at_utc="21:00"))
         self.scheduler.add(Job("learning_loop", self._learning_loop_job, every_seconds=300))
         self.scheduler.add(Job("shadow", self._shadow_job, every_seconds=60))
         self.scheduler.add(Job("review", self._review_job, every_seconds=60))
@@ -491,6 +495,36 @@ class BrainService:
             veto.store(self.repo.c, "golive", body, now)
         except Exception:  # noqa: BLE001 - a report must never stop the loop
             log.exception("go-live checklist failed")
+
+    def _factory_job(self) -> None:
+        """Start tonight's setup factory once (a restart after 21:00 must not start a second)."""
+        from goldtrader.llm.budget import day_start_ms
+        from goldtrader.report import company
+
+        now = self.clock_ms()
+        key = f"factory_started:{company.day_name(day_start_ms(now))}"
+        db = self.repo.c.execute("PRAGMA database_list").fetchone()[2]
+        if not db or self.config_path is None:
+            return
+        if company.setting(self.repo.c, key, None) is not None:
+            return
+        self.repo.c.execute(
+            "INSERT OR REPLACE INTO company_settings(key, value_json, at_ms, by) VALUES (?,?,?,?)",
+            (key, json.dumps(now), now, "brain"),
+        )
+        self.spawn(
+            [
+                sys.executable,
+                "-c",
+                "from goldtrader.cli import app; app()",
+                "setup-factory",
+                "--config",
+                str(self.config_path),
+                "--db",
+                str(db),
+            ]
+        )
+        log.info("setup factory started")
 
     def _company_job(self) -> None:
         """Keep today's statement fresh for the Company page and close yesterday's."""

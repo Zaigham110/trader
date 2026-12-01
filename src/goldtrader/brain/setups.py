@@ -30,6 +30,13 @@ MIN_HALF = 10
 MIN_MEAN_R = 0.05
 
 Move = Literal["up", "down", "any"]
+NEW_DEFAULTS: dict[str, Any] = {
+    "move_1440": "any",
+    "prev_day": "any",
+    "weekdays": [],
+    "spread_atr_max": 10.0,
+}
+DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
 class SetupSpec(Strict):
@@ -59,6 +66,15 @@ class SetupSpec(Strict):
     # this candle closes beyond the high (or low) of the trigger_minutes before it
     trigger: Literal["any", "break_high", "break_low"] = "any"
     trigger_minutes: Literal[15, 60, 240] = 60
+    # 2026-12-02, for the setup factory. The net move over the last day:
+    move_1440: Move = "any"
+    # where this candle closes against the day before (UTC days): above its high, under its low,
+    # or inside its range in the upper or the lower half
+    prev_day: Literal["any", "above_high", "below_low", "inside_upper", "inside_lower"] = "any"
+    # days of the week it may trade, Monday = 0; empty = every day
+    weekdays: tuple[int, ...] = ()
+    # the spread at entry is at most this share of the 1-minute ATR
+    spread_atr_max: float = Field(10.0, gt=0, le=10)
     hour_from: int = Field(0, ge=0, le=23)  # UTC, inclusive
     hour_to: int = Field(24, ge=1, le=24)  # UTC, exclusive
     stop_atr: float = Field(ge=1.0, le=6.0)  # stop distance in 1-minute ATRs
@@ -69,16 +85,32 @@ class SetupSpec(Strict):
 def spec_key(spec: SetupSpec) -> str:
     d = spec.model_dump(mode="json")
     d.pop("name")
+    for k, default in NEW_DEFAULTS.items():  # a setup stored before these fields keeps its key
+        if d.get(k) == default:
+            d.pop(k)
     return hashlib.sha256(json.dumps(d, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def describe(spec: SetupSpec) -> str:
     """The setup in one line of plain words, only the conditions that are set."""
     s, parts = spec, []
-    for n in (15, 60, 240):
+    for n in (15, 60, 240, 1440):
         m = getattr(s, f"move_{n}")
         if m != "any":
-            parts.append(f"{n}m move {m}")
+            parts.append(f"{n}m move {m}" if n < 1440 else f"last day's move {m}")
+    if s.prev_day != "any":
+        parts.append(
+            {
+                "above_high": "above the previous day's high",
+                "below_low": "under the previous day's low",
+                "inside_upper": "in the upper half of the previous day's range",
+                "inside_lower": "in the lower half of the previous day's range",
+            }[s.prev_day]
+        )
+    if s.weekdays:
+        parts.append("on " + "/".join(DAY_NAMES[d] for d in sorted(set(s.weekdays)) if 0 <= d < 7))
+    if s.spread_atr_max < 10:
+        parts.append(f"spread at most {s.spread_atr_max:g} of the ATR")
     for n in (60, 240):
         lo, hi = getattr(s, f"pos_{n}_min"), getattr(s, f"pos_{n}_max")
         if lo > 0 or hi < 1:
@@ -117,6 +149,14 @@ def arrays(df: pd.DataFrame) -> dict[str, np.ndarray]:
         out[f"pos_{n}"] = ((c - bottom) / (top - bottom).where(top > bottom)).fillna(0.5)
         out[f"prior_high_{n}"] = h.shift(1).rolling(n).max()
         out[f"prior_low_{n}"] = lo.shift(1).rolling(n).min()
+    out["move_1440"] = c - c.shift(1440)
+    # the previous UTC day's high and low, the same for every candle of a day
+    day = (df["time"].astype("int64") // 86400).to_numpy()
+    by_day = pd.DataFrame({"day": day, "h": h.to_numpy(), "l": lo.to_numpy()}).groupby("day")
+    daily = by_day.agg(h=("h", "max"), l=("l", "min")).shift(1)
+    out["prev_high"] = pd.Series(daily["h"].reindex(day).to_numpy(), index=c.index)
+    out["prev_low"] = pd.Series(daily["l"].reindex(day).to_numpy(), index=c.index)
+    out["spread"] = df["ask_close"] - df["bid_close"]
     ticks = df["ticks"].fillna(0).astype(float) if "ticks" in df else c * 0.0 + 1.0
     if float(ticks.sum()) <= 0:
         ticks = c * 0.0 + 1.0
@@ -154,6 +194,26 @@ def mask(spec: SetupSpec, a: dict[str, np.ndarray]) -> np.ndarray:
             ok &= a["close"] > a[f"prior_high_{s.trigger_minutes}"]
         elif s.trigger == "break_low":
             ok &= a["close"] < a[f"prior_low_{s.trigger_minutes}"]
+        if s.move_1440 == "up":
+            ok &= a["move_1440"] > 0
+        elif s.move_1440 == "down":
+            ok &= a["move_1440"] < 0
+        if s.prev_day != "any":
+            ph, pl, c = a["prev_high"], a["prev_low"], a["close"]
+            mid_day = (ph + pl) / 2.0
+            if s.prev_day == "above_high":
+                ok &= c > ph
+            elif s.prev_day == "below_low":
+                ok &= c < pl
+            elif s.prev_day == "inside_upper":
+                ok &= (c <= ph) & (c >= mid_day)
+            else:
+                ok &= (c >= pl) & (c < mid_day)
+        if s.weekdays:
+            dow = ((a["time"] // 86400) + 3) % 7  # 1970-01-01 was a Thursday; Monday = 0
+            ok &= np.isin(dow, np.asarray(sorted(set(s.weekdays)), dtype="int64"))
+        if s.spread_atr_max < 10:
+            ok &= a["spread"] <= s.spread_atr_max * a["atr"]
         hour = (a["time"] % 86400) // 3600
         ok &= (hour >= s.hour_from) & (hour < s.hour_to)
     return ok
