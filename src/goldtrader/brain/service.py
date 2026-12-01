@@ -275,17 +275,22 @@ class BrainService:
                 every_seconds=cfg.feeds.calendar_refresh_hours * 3600,
             )
         )
-        self.scheduler.add(
-            Job(
-                "weekly_research",
-                self._weekly_research_job,
-                daily_at_utc="06:00",
-                only_when=self._is_sunday,
+        if not self.head.enabled:
+            # 2026-12-02 restructure: these three serve the signal cycle, which does not run
+            # while the Head trader is on. The weekly research was a 15-minute call on the top
+            # model inside this loop, the nightly pipeline has no time limit, and nobody read
+            # the veto report. Their code stays; they are not scheduled.
+            self.scheduler.add(
+                Job(
+                    "weekly_research",
+                    self._weekly_research_job,
+                    daily_at_utc="06:00",
+                    only_when=self._is_sunday,
+                )
             )
-        )
-        self.scheduler.add(Job("learning", self._learning_job, daily_at_utc="23:30"))
+            self.scheduler.add(Job("learning", self._learning_job, daily_at_utc="23:30"))
+            self.scheduler.add(Job("veto_report", self._veto_report_job, every_seconds=900))
         self.scheduler.add(Job("cot", self._cot_job, every_seconds=REFRESH_HOURS * 3600))
-        self.scheduler.add(Job("veto_report", self._veto_report_job, every_seconds=900))
         self.scheduler.add(Job("learning_loop", self._learning_loop_job, every_seconds=300))
         self.scheduler.add(Job("shadow", self._shadow_job, every_seconds=60))
         self.scheduler.add(Job("review", self._review_job, every_seconds=60))

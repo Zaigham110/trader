@@ -747,7 +747,7 @@ class _Meeting:
         self.cfg, self.c, self.provider, self.store = cfg, conn, provider, store
         self.clock_ms, self.mid, self.kind, self.reason = clock_ms, mid, kind, reason
         self.started = clock_ms()
-        self.budget = Budget(cfg.llm.daily_budget_usd, cfg.llm.monthly_budget_usd)
+        self.budget = Budget.of(cfg.llm)
         self.specs = specs(cfg)
         self.minutes: dict[str, Any] = {}
 
@@ -769,7 +769,7 @@ class _Meeting:
         now = self.clock_ms()
         if spent_today(self.c, now) >= DAILY_USD:
             return BUDGET_SUMMARY
-        if self.budget.refusal(self.store, now) is not None:
+        if self.budget.refusal(self.store, now, agent=CHAIR) is not None:
             return SHARED_BUDGET_SUMMARY
         return None
 

@@ -251,7 +251,7 @@ class ChatService:
         )
         self.tracker = ToolTracker()
         self.breaker = CircuitBreaker("chat", store=store)
-        self.budget = Budget(cfg.llm.daily_budget_usd, cfg.llm.monthly_budget_usd)
+        self.budget = Budget.of(cfg.llm)
         self.specs = {
             False: chat_spec(cfg, self.tool_ctx, self.action_ctx, tracker=self.tracker),
             True: chat_spec(cfg, self.tool_ctx, self.action_ctx, deep=True, tracker=self.tracker),

@@ -26,10 +26,42 @@ def month_start_ms(now_ms: int) -> int:
     return int(d.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
 
 
+# Roles whose agents share one line of the daily budget (`llm.agent_daily_usd`). Any other agent
+# is its own role under its own name.
+GROUPS: dict[str, tuple[str, ...]] = {
+    "meeting": ("meeting_report", "coach", "head_trader_chair"),
+}
+
+
+def role_of(agent: str) -> tuple[str, tuple[str, ...]]:
+    """The budget role an agent belongs to and every agent paid from that role's line."""
+    for role, members in GROUPS.items():
+        if agent in members:
+            return role, members
+    return agent, (agent,)
+
+
 @dataclass(frozen=True)
 class Budget:
     daily_usd: float
     monthly_usd: float
+    # USD per UTC day for each role (2026-12-02); a role without a line has the shared limit only
+    agent_daily: tuple[tuple[str, float], ...] = ()
+
+    @classmethod
+    def of(cls, llm: object) -> Budget:
+        """The budget an `LLMConfig` describes, role lines included."""
+        lines = getattr(llm, "agent_daily_usd", None) or {}
+        return cls(
+            float(llm.daily_budget_usd),  # type: ignore[attr-defined]
+            float(llm.monthly_budget_usd),  # type: ignore[attr-defined]
+            tuple(sorted((str(k), float(v)) for k, v in lines.items())),
+        )
+
+    def line(self, agent: str) -> float | None:
+        """The daily line of the role `agent` belongs to, or None when it has none."""
+        role, _ = role_of(agent)
+        return dict(self.agent_daily).get(role)
 
     def spent_today(self, store: SpendStore, now_ms: int) -> float:
         return store.spent_since(day_start_ms(now_ms))
@@ -37,8 +69,25 @@ class Budget:
     def spent_month(self, store: SpendStore, now_ms: int) -> float:
         return store.spent_since(month_start_ms(now_ms))
 
-    def refusal(self, store: SpendStore, now_ms: int, estimated_cost: float = 0.0) -> str | None:
-        """None when a call costing `estimated_cost` fits; else the reason it does not."""
+    def role_spent_today(self, store: SpendStore, now_ms: int, agent: str) -> float:
+        _, members = role_of(agent)
+        return store.spent_since(day_start_ms(now_ms), members)  # type: ignore[call-arg]
+
+    def refusal(
+        self,
+        store: SpendStore,
+        now_ms: int,
+        estimated_cost: float = 0.0,
+        agent: str | None = None,
+    ) -> str | None:
+        """None when a call costing `estimated_cost` fits; else the reason it does not. With
+        `agent`, that role's own daily line is checked first."""
+        line = self.line(agent) if agent else None
+        if agent and line is not None:
+            used = self.role_spent_today(store, now_ms, agent)
+            if used + estimated_cost >= line:
+                role, _ = role_of(agent)
+                return f"{role} budget {line:.2f} USD a day reached (spent {used:.4f})"
         today = self.spent_today(store, now_ms)
         if today + estimated_cost > self.daily_usd:
             return f"daily budget {self.daily_usd:.2f} USD reached (spent {today:.4f})"

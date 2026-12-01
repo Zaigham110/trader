@@ -120,7 +120,7 @@ class BotRegistry:
         self.breakers: dict[str, CircuitBreaker] = {
             name: CircuitBreaker(name, store=store) for name in self.specs
         }
-        self.budget = Budget(cfg.llm.daily_budget_usd, cfg.llm.monthly_budget_usd)
+        self.budget = Budget.of(cfg.llm)
         for spec in self.specs.values():
             store.record_prompt(spec.system_prompt)
 

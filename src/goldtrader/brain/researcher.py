@@ -230,7 +230,7 @@ def budget_refusal(cfg: Any, conn: sqlite3.Connection, store: Any, now_ms: int) 
     budget), else None."""
     if spent_today(conn, now_ms) >= DAILY_USD:
         return BUDGET_ANSWER
-    if Budget(cfg.llm.daily_budget_usd, cfg.llm.monthly_budget_usd).refusal(store, now_ms):
+    if Budget.of(cfg.llm).refusal(store, now_ms, agent=AGENT):
         return "The desk's AI budget is used up: the Researcher did not start."
     return None
 
@@ -341,7 +341,7 @@ class Researcher:
                 "so nothing will be confirmed on them"
             )
             self.unseen = None
-        self.budget = Budget(cfg.llm.daily_budget_usd, cfg.llm.monthly_budget_usd)
+        self.budget = Budget.of(cfg.llm)
         self.last_status: str | None = None  # how the last agent run ended (ok, timeout, ...)
         self._reset(None, "")
         self.spec = AgentSpec(

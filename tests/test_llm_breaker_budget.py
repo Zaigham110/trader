@@ -110,3 +110,39 @@ def test_monthly_budget_is_checked_too():
     budget = Budget(daily_usd=3.0, monthly_usd=60.0)
     assert budget.allows(store, NOW, 1.0)
     assert "monthly" in budget.refusal(store, NOW, 1.5)
+
+
+def test_each_role_has_its_own_line_inside_the_daily_budget():
+    from types import SimpleNamespace
+
+    store = _store()
+    day0 = day_start_ms(NOW)
+    llm = SimpleNamespace(
+        daily_budget_usd=3.0,
+        monthly_budget_usd=60.0,
+        agent_daily_usd={"head_trader": 1.0, "meeting": 0.2},
+    )
+    budget = Budget.of(llm)
+    assert budget.line("head_trader") == 1.0 and budget.line("coach") == 0.2
+    assert budget.line("researcher") is None
+    assert budget.refusal(store, NOW, agent="head_trader") is None
+    for agent, usd in (("head_trader", 0.6), ("coach", 0.15), ("head_trader_chair", 0.05)):
+        store.record_call(
+            agent=agent,
+            run_id="r",
+            model_id="m",
+            prompt_hash="h",
+            schema_version=1,
+            usage=Usage(),
+            cost_usd=usd,
+            latency_ms=5,
+            status="ok",
+            created_ms=day0 + 5,
+        )
+    assert budget.refusal(store, NOW, agent="head_trader") is None  # 0.6 of 1.0
+    assert "head_trader budget" in budget.refusal(store, NOW, 0.4, agent="head_trader")
+    # the three meeting agents are paid from one line
+    assert "meeting budget" in budget.refusal(store, NOW, agent="meeting_report")
+    # a role with no line and a call that names no agent have the shared limit only
+    assert budget.refusal(store, NOW, agent="researcher") is None
+    assert budget.refusal(store, NOW) is None

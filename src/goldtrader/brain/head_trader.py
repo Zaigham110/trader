@@ -285,7 +285,7 @@ class HeadTrader:
         if self.hc.enabled and not self.enabled:
             log.warning("head trader is off: it needs a demo account and a model provider")
         self.breaker = CircuitBreaker(AGENT, store=store)
-        self.budget = Budget(cfg.llm.daily_budget_usd, cfg.llm.monthly_budget_usd)
+        self.budget = Budget.of(cfg.llm)
         self.next_check_ms = 0
         self.last_run_ms = 0
         self._trades_seen: int | None = None
@@ -424,6 +424,20 @@ class HeadTrader:
                     "before 00:00 UTC",
                 )
             return None
+        line = self.budget.line(AGENT)
+        if line is not None:
+            spent = self.budget.role_spent_today(self.store, now, AGENT)
+            if spent >= line:  # 2026-12-02: each role has its own line of the daily AI budget
+                self._pending = reasons
+                self.next_check_ms = now + 30 * 60_000
+                if self._cap_said_day != day_start_ms(now):
+                    self._cap_said_day = day_start_ms(now)
+                    self.say(
+                        "sleep",
+                        f"It has used its AI budget for today ({spent:.2f} of {line:.2f} USD) "
+                        "and will not look again before 00:00 UTC",
+                    )
+                return None
         return "; ".join(dict.fromkeys(reasons))
 
     # ------------------------------------------------------------------ tested setups
@@ -712,6 +726,14 @@ class HeadTrader:
             line += (
                 " That is few: name levels further from the price and sleep longer, or you will "
                 "be blind before the day ends."
+            )
+        cap = self.budget.line(AGENT)
+        if cap is not None:
+            spent = self.budget.role_spent_today(self.store, now, AGENT)
+            line += (
+                f" Money today: {spent:.2f} of {cap:.2f} USD used. A short look costs about 0.03 "
+                "USD and every extra tool call adds to it; when the money is used up you cannot "
+                "look again today, even with a trade open."
             )
         return line
 

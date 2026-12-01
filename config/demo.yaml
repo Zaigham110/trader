@@ -48,9 +48,21 @@ owner:
 # D-100: the owner asked for Opus on every agent and took it back the same hour ("agents k model
 # ki cost effective krni hongee"). The tiers are the defaults again: Haiku for the news desk,
 # Sonnet for the Head trader and the other agents, Opus only for the weekly research.
+# 2026-12-02 (owner: "you have to work as my CEO and CFO", 60 USD a month kept): the day is cut to
+# 2.20 USD (2.00 in role lines plus a little room), which is 60 USD over a month, and each role has
+# its own line. Before this the Head trader alone spent 1.72 USD on 1 December and the Researcher
+# 0.13. The CEO agent may move money between lines; it cannot raise the total.
 llm:
-  daily_budget_usd: 5.0
+  daily_budget_usd: 2.2
   monthly_budget_usd: 60.0
+  agent_daily_usd:
+    head_trader: 1.00
+    researcher: 0.50
+    meeting: 0.20
+    ceo: 0.10
+    chat: 0.15
+    review: 0.03
+    research: 0.02
 
 # D-085 research lab: the research agent proposes rules and writes lessons each night.
 # Its spending has its own daily budget and never counts against the trading agents.
@@ -62,6 +74,11 @@ head_trader:
   # 2026-12-01 (owner: "Yes, build it"): an entry must name a setup that passed on the stored
   # prices and whose conditions hold at that moment. Other entries are refused.
   require_tested_setup: true
+  # 2026-12-02: 40 looks a day (was 90) and an hour at most between looks (was 45 minutes), to
+  # fit its 1.00 USD line. Setups are tested by the factory at night, so it tests few itself.
+  max_runs_per_day: 40
+  max_sleep_open_minutes: 60
+  setup_tests_per_day: 6
 
 lab:
   # D-100: the nightly session is off. 122 rules, most of them random, found nothing that held on

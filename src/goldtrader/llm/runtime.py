@@ -235,7 +235,7 @@ class _Runner:
         if self.breaker is not None and not self.breaker.allows(now):
             return self._finish("breaker_open", None, f"breaker open for {self.spec.name}")
         if self.budget is not None:
-            why = self.budget.refusal(self.store, now)
+            why = self.budget.refusal(self.store, now, agent=self.spec.name)
             if why is not None:
                 return self._finish("budget", None, why)
         # Start marker (status `running`, no finish time) so a viewer sees the agent at work;

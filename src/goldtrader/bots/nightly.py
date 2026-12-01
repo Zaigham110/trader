@@ -178,7 +178,7 @@ def make_fns(cfg: Any, provider: Any, store: Any, clock_ms: Any) -> tuple[Any, A
     from goldtrader.llm.budget import Budget
     from goldtrader.llm.runtime import run_agent
 
-    budget = Budget(cfg.llm.daily_budget_usd, cfg.llm.monthly_budget_usd)
+    budget = Budget.of(cfg.llm)
     specs = {"review": nightly_review_spec(cfg), "ideas": strategy_ideas_spec(cfg)}
     for s in specs.values():
         store.record_prompt(s.system_prompt)

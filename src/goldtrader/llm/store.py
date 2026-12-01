@@ -69,8 +69,17 @@ class LLMStore:
     def calls_for_run(self, run_id: str) -> list[sqlite3.Row]:
         return list(self.c.execute("SELECT * FROM llm_calls WHERE run_id=? ORDER BY id", (run_id,)))
 
-    def spent_since(self, since_ms: int) -> float:
-        """Total USD recorded in `llm_calls` since `since_ms` (budget input, R-023)."""
+    def spent_since(self, since_ms: int, agents: tuple[str, ...] | None = None) -> float:
+        """Total USD recorded in `llm_calls` since `since_ms` (budget input, R-023); for the
+        named agents only when `agents` is given."""
+        if agents:
+            marks = ",".join("?" * len(agents))
+            v = self.c.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM llm_calls WHERE created_ms>=? "
+                f"AND agent IN ({marks})",
+                (since_ms, *agents),
+            ).fetchone()[0]
+            return float(v or 0.0)
         v = self.c.execute(
             "SELECT COALESCE(SUM(cost_usd), 0) FROM llm_calls WHERE created_ms>=?", (since_ms,)
         ).fetchone()[0]

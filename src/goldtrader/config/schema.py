@@ -106,6 +106,10 @@ class LLMConfig(Frozen):
     )
     daily_budget_usd: float = 3.0
     monthly_budget_usd: float = 60.0
+    # 2026-12-02 (owner: "work as my CEO and CFO"): a line per role inside the daily budget, in
+    # USD per UTC day. A role with no line is bound by the shared budget only. The key `meeting`
+    # covers the three meeting agents together (llm/budget.py GROUPS).
+    agent_daily_usd: dict[str, float] = Field(default_factory=dict)
 
 
 class FeedConfig(Frozen):
