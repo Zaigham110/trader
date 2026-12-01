@@ -58,10 +58,22 @@ class Budget:
             tuple(sorted((str(k), float(v)) for k, v in lines.items())),
         )
 
-    def line(self, agent: str) -> float | None:
-        """The daily line of the role `agent` belongs to, or None when it has none."""
+    def line(self, agent: str, store: object | None = None) -> float | None:
+        """The daily line of the role `agent` belongs to, or None when it has none. A line the
+        CEO set in the store's `company_settings` replaces the config value."""
         role, _ = role_of(agent)
-        return dict(self.agent_daily).get(role)
+        base = dict(self.agent_daily).get(role)
+        if base is None:
+            return None  # only a role the config gives a line can have one
+        over = getattr(store, "role_line", None)
+        if over is not None:
+            try:
+                got = over(role)
+            except Exception:  # noqa: BLE001 - no settings table: the config value stands
+                got = None
+            if got is not None:
+                return float(got)
+        return base
 
     def spent_today(self, store: SpendStore, now_ms: int) -> float:
         return store.spent_since(day_start_ms(now_ms))
@@ -82,7 +94,7 @@ class Budget:
     ) -> str | None:
         """None when a call costing `estimated_cost` fits; else the reason it does not. With
         `agent`, that role's own daily line is checked first."""
-        line = self.line(agent) if agent else None
+        line = self.line(agent, store) if agent else None
         if agent and line is not None:
             used = self.role_spent_today(store, now_ms, agent)
             if used + estimated_cost >= line:

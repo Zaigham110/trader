@@ -5,6 +5,10 @@ book, so a free call is not sent to the broker. It is written down with its entr
 target and resolved on the stored 1-minute candles with the same rules as the setup tester: a
 long is entered at the ask and closed on the bid, a short the other way; when the stop and the
 target are inside one candle the stop is taken; after `MAX_HOLD_MIN` it is closed at the price.
+
+Known limits, both in the trade's favour: the rest of the minute in which it was entered is not
+seen, and a stop is filled at its own price even when the market jumped through it. Read the
+free book's record as a little better than a real one would be.
 """
 
 from __future__ import annotations
@@ -83,9 +87,15 @@ def resolve(conn: sqlite3.Connection, symbol: str, now_ms: int) -> list[dict[str
             if t + 60 >= limit_s:
                 exit_price, reason, exit_s = float(bc if long else ac), "time", t + 60
                 break
-        if exit_price is None and last is not None and now_ms // 1000 >= limit_s + 3600:
-            # the market shut before the time limit: out at the last candle there was
-            exit_price, reason, exit_s = float(last[1] if long else last[2]), "time", last[0] + 60
+        if exit_price is None and now_ms // 1000 >= limit_s + 3600:
+            if last is not None:
+                # the market shut before the time limit: out at the last candle there was
+                exit_price, reason = float(last[1] if long else last[2]), "time"
+                exit_s = last[0] + 60
+            else:
+                # no candle at all since the entry (the market shut, or the feed was down):
+                # closed flat, so one dead trade cannot block the book for good
+                exit_price, reason, exit_s = float(entry), "no_prices", limit_s
         if exit_price is None:
             continue
         r = (exit_price - float(entry)) * (1 if long else -1) / dist

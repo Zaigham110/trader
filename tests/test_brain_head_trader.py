@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from goldtrader.brain.head_trader import AGENT, BUNDLE, HeadTrader
+from goldtrader.brain.head_trader import AGENT, BUNDLE, HeadDecision, HeadTrader
 from goldtrader.config.loader import parse_config
 from goldtrader.data.resample import frame_to_bars
 from goldtrader.data.synthetic import generate_bars
@@ -894,6 +894,11 @@ def test_a_paper_entry_is_written_down_not_sent_and_closed_on_the_stored_candles
     head.run("test", st)  # one open at a time
     assert conn.execute("SELECT COUNT(*) FROM paper_trades").fetchone()[0] == 1
     assert "paper: open now: #1 long" in head._book_lines(NOW)
+    # "paper" wins: an entry called paper is not sent even when it names a setup
+    assert head._book_of(HeadDecision(**{**LONG, "book": "paper", "setup_id": 5})) == "paper"
+    # and after it the desk sleeps no longer than after a wait
+    asked = HeadDecision(**{**LONG, "book": "paper", "next_check_minutes": 240})
+    assert head._sleep_minutes(asked, st) == 45
     # a paper entry is not counted as an order that was refused
     assert "refused" not in head._activity_line(NOW)
 
@@ -933,3 +938,31 @@ def test_with_books_on_the_wake_message_offers_them_and_a_proven_entry_still_nee
         ).fetchone()[0]
         == "no_tested_setup_named"
     )
+
+
+def test_a_practice_order_whose_answer_was_lost_counts_and_a_dead_paper_trade_is_closed_flat():
+    from goldtrader.brain import paper
+
+    head, _gw, _fake, conn, _clock = _head(cfg=_books_cfg())
+    for pid, status, reason in (
+        ("a", "sent", "failed"),
+        ("b", "sent", "rejected"),
+        ("c", "gated", "x"),
+    ):
+        conn.execute(
+            "INSERT INTO proposals(proposal_id, created_ms, bot, action, raw_json, gate_status, "
+            "gate_reason, book) VALUES (?, ?, 'head_trader', 'enter', '{}', ?, ?, 'practice')",
+            (pid, NOW - 1000, status, reason),
+        )
+    assert head._practice_today(NOW) == (1, 0)  # the timeout counts; the rejection does not
+    # a proven entry without a setup is refused even when untested entries are allowed
+    loose, gw2, fake2, conn2, _c = _head(cfg=_cfg(practice_per_day=2))
+    fake2.script("standard", [{**LONG, "book": "proven"}])
+    loose.run("test", state())
+    assert gw2.intents == []
+    # no candle ever follows a paper entry: it is closed flat once its time is long past
+    late = NOW + 30 * 86_400_000
+    tid, why = paper.open_trade(conn, "head_trader", late, "long", 4000.0, 3998.0, 4004.0, "x" * 20)
+    assert why is None and paper.resolve(conn, "XAUUSDm", late + 60_000) == []
+    done = paper.resolve(conn, "XAUUSDm", late + (paper.MAX_HOLD_MIN + 61) * 60_000)
+    assert [(d["id"], d["r"], d["reason"]) for d in done] == [(tid, 0.0, "no_prices")]

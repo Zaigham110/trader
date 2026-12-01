@@ -85,6 +85,16 @@ class LLMStore:
         ).fetchone()[0]
         return float(v or 0.0)
 
+    def role_line(self, role: str) -> float | None:
+        """A role's daily budget line set by the CEO (`company_settings`), if any."""
+        r = self.c.execute(
+            "SELECT value_json FROM company_settings WHERE key='agent_daily_usd'"
+        ).fetchone()
+        if r is None:
+            return None
+        v = json.loads(r[0]).get(role)
+        return None if v is None else max(0.0, float(v))
+
     # --- runs -----------------------------------------------------------------------------
     def record_run(
         self,

@@ -295,6 +295,9 @@ class BrainService:
         self.scheduler.add(Job("golive", self._golive_job, every_seconds=900))
         # the company's daily statement: kept fresh for the page, sent to the owner once a day
         self.scheduler.add(Job("company", self._company_job, every_seconds=900))
+        if self.head.enabled:
+            # the CEO agent decides before the report is sent, so its note is in it
+            self.scheduler.add(Job("ceo", self._ceo_job, daily_at_utc="22:45"))
         self.scheduler.add(Job("daily_report", self._daily_report_job, daily_at_utc="22:50"))
         if self.head.enabled:
             # the setup factory: thousands of setups tested by code each evening, in a process
@@ -525,6 +528,19 @@ class BrainService:
             ]
         )
         log.info("setup factory started")
+
+    def _ceo_job(self) -> None:
+        """The CEO agent's one run of the day (brain/ceo.py). It can move budget between roles,
+        lower the practice cap, steer the factory and write notes; nothing else."""
+        from goldtrader.brain import ceo
+
+        try:
+            out = ceo.run_daily(
+                self.repo.c, self.cfg, self.head.provider, self.store, self.clock_ms()
+            )
+            log.info("ceo agent: %s", out)
+        except Exception:  # noqa: BLE001 - the CEO agent must never stop the loop
+            log.exception("ceo agent failed")
 
     def _company_job(self) -> None:
         """Keep today's statement fresh for the Company page and close yesterday's."""

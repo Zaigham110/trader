@@ -29,7 +29,7 @@ from goldtrader.brain.floor import (
     queue_question,
     request_meeting,
 )
-from goldtrader.brain import paper
+from goldtrader.brain import ceo, paper
 from goldtrader.brain import setups as tester
 from goldtrader.brain.gates import GateInput, gate_entry
 from goldtrader.brain.setups import SetupSpec
@@ -441,7 +441,7 @@ class HeadTrader:
                     "before 00:00 UTC",
                 )
             return None
-        line = self.budget.line(AGENT)
+        line = self.budget.line(AGENT, self.store)
         if line is not None:
             spent = self.budget.role_spent_today(self.store, now, AGENT)
             if spent >= line:  # 2026-12-02: each role has its own line of the daily AI budget
@@ -704,21 +704,25 @@ class HeadTrader:
 
     # ------------------------------------------------------------------ the three books
     def _book_of(self, d: HeadDecision) -> str | None:
-        """Which book an entry belongs to. A named setup is always the proven book."""
-        if d.setup_id is not None or d.book == "proven":
-            return "proven"
+        """Which book an entry belongs to. `paper` wins over everything: an entry the trader
+        called paper is never sent, even when it also names a setup (review 2026-12-02)."""
         if d.book == "paper":
             return "paper"
+        if d.setup_id is not None or d.book == "proven":
+            return "proven"
         if self.hc.practice_per_day > 0:
             return "practice"
         return "proven" if self.hc.require_tested_setup else None
 
     def _practice_today(self, now: int) -> tuple[int, int]:
-        """Practice entries that reached the broker today, and practice trades lost today."""
+        """Practice entries sent to the broker today, and practice trades lost today. An order
+        whose answer was lost (a timeout) is counted: the broker may have taken it. Only one the
+        gateway plainly rejected is not."""
         day = day_start_ms(now)
         entered = self.c.execute(
             "SELECT COUNT(*) FROM proposals WHERE bot=? AND action='enter' AND book='practice' "
-            "AND created_ms >= ? AND gate_reason='executed'",
+            "AND created_ms >= ? AND gate_status='sent' "
+            "AND COALESCE(gate_reason, '') NOT IN ('rejected', 'ignored')",
             (AGENT, day),
         ).fetchone()[0]
         lost = self.c.execute(
@@ -732,8 +736,9 @@ class HeadTrader:
         entered, lost = self._practice_today(now)
         if lost >= int(self.hc.practice_stop_after_losses):
             return f"practice_stopped_after_{lost}_losses_today"
-        if entered >= int(self.hc.practice_per_day):
-            return f"practice_cap_of_{int(self.hc.practice_per_day)}_a_day_reached"
+        cap = ceo.practice_cap(self.c, self.cfg)  # the config value, or lower by the CEO
+        if entered >= cap:
+            return f"practice_cap_of_{cap}_a_day_reached"
         return None
 
     def _paper_tick(self, now: int) -> None:
@@ -763,7 +768,7 @@ class HeadTrader:
         if self.hc.practice_per_day > 0:
             entered, lost = self._practice_today(now)
             why = self._practice_refusal(now)
-            left = max(0, int(self.hc.practice_per_day) - entered)
+            left = max(0, ceo.practice_cap(self.c, self.cfg) - entered)
             lines.append(
                 f"- practice: {entered} taken today, {lost} lost; "
                 + (
@@ -797,7 +802,7 @@ class HeadTrader:
         must = bool(self.hc.require_tested_setup)
         if d.action != "enter" or self._book_of(d) in ("practice", "paper"):
             return d, None
-        if d.setup_id is None and not must:
+        if d.setup_id is None and not must and d.book != "proven":
             return d, None
         if d.setup_id is None:
             return d, "no_tested_setup_named"
@@ -846,7 +851,7 @@ class HeadTrader:
                 " That is few: name levels further from the price and sleep longer, or you will "
                 "be blind before the day ends."
             )
-        cap = self.budget.line(AGENT)
+        cap = self.budget.line(AGENT, self.store)
         if cap is not None:
             spent = self.budget.role_spent_today(self.store, now, AGENT)
             line += (
@@ -1015,7 +1020,9 @@ class HeadTrader:
         without a position, the longest sleep is `max_sleep_open_minutes`: found 2026-11-30, it
         asked for 2 to 4 hours each time and saw the market 4 times in a day."""
         asked = int(out.next_check_minutes)
-        idle = out.action == "wait" and not state.positions
+        # a paper entry puts nothing in the market: the desk is as idle as after a wait
+        on_paper = out.action == "enter" and self._book_of(out) == "paper"
+        idle = (out.action == "wait" or on_paper) and not state.positions
         if idle and state.entries_allowed and str(state.session) == "OPEN":
             return min(asked, int(self.hc.max_sleep_open_minutes))
         return asked
