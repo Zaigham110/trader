@@ -130,3 +130,23 @@ def test_gate_entry_rejections():
         out = gate_entry(_gi(_prop(action=act, new_stop_price=3990.0)), CFG, STRAT)
         assert not out.ok and out.reason == "no_single_open_position" and out.intent is None
     assert gate_entry(_gi(_prop(), position_id=77), CFG, STRAT).intent.position_id is None
+
+
+def test_the_running_job_is_named_and_a_slow_job_is_reported():
+    import time as _time
+
+    seen: list[tuple[str, float]] = []
+    during: list[str] = []
+    s = Scheduler(clock=lambda: 1000.0, slow_s=0.0, on_slow=lambda n, t: seen.append((n, t)))
+    s.add(Job("quick", lambda: during.append(s.running()), every_seconds=1))
+
+    def boom() -> None:
+        _time.sleep(0.01)
+        raise RuntimeError("x")
+
+    s.add(Job("bad", boom, every_seconds=1))
+    assert s.running() == "no job (between passes)"
+    assert s.tick() == ["quick", "bad"]
+    assert during[0].startswith("job 'quick' running for ")
+    assert [n for n, _ in seen] == ["quick", "bad"] and seen[1][1] >= 0.01
+    assert s.current is None  # cleared after a job that raised too

@@ -69,6 +69,11 @@ llm:
 # D-098 (owner, 2026-11-27): the Head trader decides entries, exits and stop moves itself, with
 # tools, its own alarms and its own notes. While it is on, the signal cycle (code signal, Strategy
 # agent, Risk advisor) does not run. Every order still passes the gates and the gateway's limits.
+# 2026-12-02: no question to the assistant runs on the top model. It ran inside the brain's loop
+# for up to 15 minutes and cost many times a normal answer.
+chat:
+  deep_tier_on_request: false
+
 head_trader:
   enabled: true
   # 2026-12-01 (owner: "Yes, build it"): an entry must name a setup that passed on the stored

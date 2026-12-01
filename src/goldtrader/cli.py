@@ -634,6 +634,11 @@ def brain(
         if minutes:
             threading.Timer(minutes * 60, stop.set).start()
         dog = None
+        if watchdog_s == 900.0 and svc.head.enabled:
+            # 2026-12-02: with the Head trader on, the long jobs (weekly research, the nightly
+            # pipeline) are not scheduled and the longest pass is a few minutes, so a stuck loop
+            # is ended after 7 minutes instead of 15.
+            watchdog_s = 420.0
         if watchdog_s > 0:
             # One job that never returns stops the whole single-threaded loop: no decisions, no
             # alerts, no heartbeat, with the process still "Running" (2026-11-23, 56 minutes).
@@ -642,6 +647,7 @@ def brain(
             dog = Watchdog(
                 watchdog_s,
                 name="brain loop",
+                detail=svc.scheduler.running,
                 dump_path=state_dir / "brain.stuck.log",
                 on_exit=lambda why: brain_exit_log.record_exit("watchdog", why),
             )

@@ -7,6 +7,7 @@ be triggered out of band. The clock is injectable so tests run instantly.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -45,6 +46,17 @@ class Job:
 class Scheduler:
     clock: Callable[[], float]
     jobs: list[Job] = field(default_factory=list)
+    # the job running now and when it began (monotonic), read by the watchdog from its own
+    # thread so a stuck loop is reported with the job's name (2026-12-02)
+    current: tuple[str, float] | None = None
+    slow_s: float = 60.0
+    on_slow: Callable[[str, float], None] | None = None
+
+    def running(self) -> str:
+        cur = self.current
+        if cur is None:
+            return "no job (between passes)"
+        return f"job '{cur[0]}' running for {time.monotonic() - cur[1]:.0f}s"
 
     def add(self, job: Job) -> Job:
         self.jobs.append(job)
@@ -66,6 +78,8 @@ class Scheduler:
                 j.last_run_s = now_s
                 j.pending_trigger = False
                 continue
+            began = time.monotonic()
+            self.current = (j.name, began)
             try:
                 j.fn()
                 j.runs += 1
@@ -77,5 +91,12 @@ class Scheduler:
             finally:
                 j.last_run_s = now_s
                 j.pending_trigger = False
+                self.current = None
+                took = time.monotonic() - began
+                if took >= self.slow_s and self.on_slow is not None:
+                    try:
+                        self.on_slow(j.name, took)
+                    except Exception:  # noqa: BLE001 - reporting must not stop the loop
+                        log.exception("slow-job report failed")
             ran.append(j.name)
         return ran

@@ -230,11 +230,12 @@ class BrainService:
             news_fn=self._recent_news,
             event_fn=self._next_event,
         )
-        self.scheduler = Scheduler(clock=lambda: self.clock_ms() / 1000.0)
+        self.scheduler = Scheduler(clock=lambda: self.clock_ms() / 1000.0, on_slow=self._slow_job)
         # Real time (D-072): look at every 1-minute bar as it closes and decide at once when
         # the rule gives a signal, instead of noticing one bar in five. Registered first so a
         # triggered cycle runs in the same tick.
         self._watched_bar: int | None = None
+        self._slow_said: dict[str, int] = {}
         self._researcher_started_ms = -RESEARCHER_START_GAP_MS
         self._researcher_orphans_checked = False
         self._meeting_started_ms = -MEETING_START_GAP_MS
@@ -911,6 +912,22 @@ class BrainService:
         from goldtrader.process.watchdog import watch_heartbeat
 
         watch_heartbeat(self.repo.c, "gateway", int(time.time() * 1000))
+
+    def _slow_job(self, name: str, took_s: float) -> None:
+        """Every job runs in one loop, one after another: a slow one delays all the rest,
+        the Head trader included. Said once an hour per job, so it is seen and can be fixed."""
+        now = self.clock_ms()
+        last = self._slow_said.get(name, 0)
+        if now - last < 3_600_000:
+            return
+        self._slow_said[name] = now
+        self.repo.alert(
+            "warning",
+            "slow_job",
+            f"The brain's job '{name}' took {took_s:.0f} seconds. While it ran, nothing else "
+            "in the brain could run.",
+            {"job": name, "seconds": round(took_s)},
+        )
 
     def _heartbeat_job(self) -> None:
         self.repo.heartbeat(

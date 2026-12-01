@@ -35,6 +35,7 @@ class Watchdog:
         name: str = "loop",
         dump_path: str | Path | None = None,
         on_exit: Callable[[str], None] | None = None,
+        detail: Callable[[], str] | None = None,
         clock: Callable[[], float] = time.monotonic,
         terminate: Callable[[int], None] = os._exit,
         check_s: float = 5.0,
@@ -45,6 +46,7 @@ class Watchdog:
         self.name = name
         self.dump_path = Path(dump_path) if dump_path is not None else None
         self.on_exit = on_exit
+        self.detail = detail  # what the loop was doing, for the reason (never raises the exit)
         self.clock = clock
         self.terminate = terminate
         self.check_s = check_s
@@ -66,6 +68,11 @@ class Watchdog:
             return False
         self._fired = True
         reason = f"{self.name} made no progress for {age:.0f}s (limit {self.limit_s:.0f}s)"
+        if self.detail is not None:
+            try:
+                reason += f": {self.detail()}"
+            except Exception:  # noqa: BLE001 - nothing may stop the exit
+                pass
         log.critical("watchdog: %s; ending the process so it is restarted", reason)
         self._dump(reason)
         if self.on_exit is not None:
