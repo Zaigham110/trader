@@ -541,14 +541,21 @@ class HeadTrader:
                 f"{tester.numbers(res)}{live}"
             )
         if len(lines) == 1:
-            lines.append(
-                "- none passes yet"
-                + (
-                    ": you cannot enter. Use this look to test one or two setups you can explain."
-                    if must
-                    else ""
-                )
+            today = self.c.execute(
+                "SELECT COUNT(*) FROM setups WHERE agent=? AND tested_ms >= ?",
+                (AGENT, day_start_ms(now)),
+            ).fetchone()[0]
+            left = max(0, int(self.hc.setup_tests_per_day) - today)
+            # Found 2026-12-01: told only that it could not enter, it waited and tested nothing
+            job = (
+                f": you cannot enter, so the job of this look is to TEST. Before you return the "
+                f"decision, call test_setup with one to three setups you can explain from what "
+                f"the market is doing ({left} tests left today). Do not repeat a failed one "
+                "below with a number nudged; try a different idea."
+                if left
+                else ": you cannot enter, and today's tests are used up. Wait."
             )
+            lines.append("- none passes yet" + (job if must else ""))
         failed = self.c.execute(
             "SELECT id, name, spec_json, result_json FROM setups WHERE agent=? AND passes=0 "
             "ORDER BY tested_ms DESC LIMIT 8",
@@ -753,6 +760,14 @@ class HeadTrader:
         if out.action != "wait" or state.positions or not state.entries_allowed:
             return
         if str(state.session) != "OPEN" or state.bid is None or state.ask is None:
+            return
+        if self.hc.require_tested_setup and not self._passing():
+            # no setup passes, so no level can become a trade: an alarm would only burn a look
+            self.c.execute(
+                "UPDATE agent_alarms SET status='cancelled' WHERE agent=? AND status='active' "
+                "AND (reason LIKE ? OR reason LIKE ?)",
+                (AGENT, DESK_ALARM + "%", PLAN_ALARM + "%"),
+            )
             return
         bid, ask, now = float(state.bid), float(state.ask), self.clock_ms()
         self.c.execute(
