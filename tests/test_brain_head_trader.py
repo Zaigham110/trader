@@ -300,7 +300,7 @@ def test_it_can_ask_the_researcher_and_is_shown_the_answers_and_the_tested_skill
     told = fake.requests[0].messages[0]["content"]
     assert "Researcher's answers:\n- none yet" in told and "Tested skills:\n- none yet" in told
     assert (
-        "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 11
+        "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 12
     )
     # two waiting is the most; three in a day is the most
     assert head.ask_researcher({"question": "Does a London breakout work?"})["status"] == "asked"
@@ -477,7 +477,7 @@ def test_it_reads_buying_against_selling_and_is_told_how_active_it_has_been():
     assert lv["today_low"]["away_usd"] <= 0 <= lv["today_high"]["away_usd"]
     told = fake.requests[0].messages[0]["content"]
     assert "Your activity: 0 waits in a row, 0 entries today" in told
-    assert "get_pressure" in head.spec.system_prompt.text and head.spec.system_prompt.version == 11
+    assert "get_pressure" in head.spec.system_prompt.text and head.spec.system_prompt.version == 12
     said = [r[0] for r in conn.execute("SELECT text FROM agent_activity WHERE kind='look'")]
     assert said == ["Reading who is pushing: buyers or sellers"]
     fake.script("standard", [WAIT])
@@ -736,3 +736,75 @@ def test_the_look_cap_is_said_once_and_the_looks_left_are_shown():
         "SELECT COUNT(*) FROM agent_activity WHERE text LIKE 'It has used all 1 looks%'"
     ).fetchone()[0]
     assert said == 1
+
+
+def test_a_setup_is_tested_on_the_stored_prices_and_an_entry_must_name_one_that_passes():
+    """Found 2026-12-01: seven trades on its reading of the chart, two won, nothing ever tested."""
+    from goldtrader.brain import setups as tester
+
+    head, gw, fake, conn, _clock = _head(cfg=_cfg(require_tested_setup=True))
+    spec = {"name": "every minute long", "side": "long", "stop_atr": 2.0, "target_r": 1.0}
+    fake.script("standard", [ToolCall("a", "test_setup", spec), WAIT])
+    head.step(state())
+    out = json.loads(_tool_results(fake)["a"]["content"])
+    assert out["status"] == "ok" and out["result"]["n"] > 30 and "earlier_half" in out["result"]
+    sid = out["setup_id"]
+    said = conn.execute(
+        "SELECT text FROM agent_activity WHERE text LIKE 'Tested setup #%' ORDER BY id DESC"
+    ).fetchone()[0]
+    assert "every minute long" in said
+    # without a setup, and on one that did not pass, the order is refused
+    conn.execute("UPDATE setups SET passes=0")
+    for decision, why in (
+        (LONG, "no_tested_setup_named"),
+        ({**LONG, "setup_id": sid}, "has_not_passed"),
+    ):
+        head.next_check_ms = 0
+        head.last_run_ms = 0
+        fake.script("standard", [decision])
+        assert why in head.step(state())
+    assert gw.intents == []
+    # on one that passed and holds now the order goes, with the setup's own stop and target
+    conn.execute("UPDATE setups SET passes=1")
+    head.next_check_ms = 0
+    head.last_run_ms = 0
+    fake.script("standard", [{**LONG, "setup_id": sid}])
+    assert head.step(state()).startswith("enter")
+    assert (
+        len(gw.intents) == 1
+        and conn.execute("SELECT COUNT(*) FROM setup_entries").fetchone()[0] == 1
+    )
+    thesis = conn.execute(
+        "SELECT thesis FROM proposals WHERE gate_status='sent' ORDER BY rowid DESC LIMIT 1"
+    ).fetchone()[0]
+    assert thesis.startswith(f"[setup #{sid} every minute long]")
+    # the wrong side is refused, and the wake message lists the setup with its numbers
+    head.next_check_ms = 0
+    head.last_run_ms = 0
+    fake.script(
+        "standard",
+        [{**LONG, "side": "short", "stop_price": 4004.2, "target_price": 3998.2, "setup_id": sid}],
+    )
+    assert "is_a_long" in head.step(state())
+    text = fake.requests[-1].messages[0]["content"]
+    assert f"#{sid} PASSES, HOLDS NOW" in text and "an entry MUST name one" in text
+    # a setup with no trades fails, and says why
+    df = head._df()
+    none = tester.SetupSpec(name="never", side="long", vol_min=19.0, stop_atr=2.0, target_r=1.0)
+    res = tester.evaluate(none, df)
+    assert res["n"] == 0 and not res["passes"] and "only 0 trades" in res["why_not"]
+
+
+def test_it_is_woken_when_a_passing_setup_starts_to_hold():
+    head, _gw, fake, conn, clock = _head(cfg=_cfg(require_tested_setup=True))
+    spec = {"name": "every minute long", "side": "long", "stop_atr": 2.0, "target_r": 1.0}
+    fake.script("standard", [ToolCall("a", "test_setup", spec), WAIT])
+    head.step(state())
+    conn.execute("UPDATE setups SET passes=1")
+    clock["t"] += 10 * 60_000  # before its own next look
+    fake.script("standard", [WAIT])
+    head.step(state())
+    woken = conn.execute(
+        "SELECT text FROM agent_activity WHERE kind='wake' ORDER BY id DESC LIMIT 1"
+    ).fetchone()[0]
+    assert "your tested setup #" in woken and "holds now" in woken

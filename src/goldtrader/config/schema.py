@@ -169,6 +169,10 @@ class HeadTraderConfig(Frozen):
     own_research_per_day: int = Field(default=2, ge=0, le=6)
     timeout_s: int = Field(default=120, ge=20, le=600)
     max_alarms: int = Field(default=8, ge=1, le=50)
+    # An entry must name a setup that passed on the stored prices and holds now (brain/setups.py).
+    # Found 2026-12-01: 7 trades on its reading of the chart, 2 won, nothing it used ever tested.
+    require_tested_setup: bool = False
+    setup_tests_per_day: int = Field(default=30, ge=0, le=200)
 
 
 class ChatConfig(Frozen):

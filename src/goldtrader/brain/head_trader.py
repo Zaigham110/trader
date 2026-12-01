@@ -29,7 +29,9 @@ from goldtrader.brain.floor import (
     queue_question,
     request_meeting,
 )
+from goldtrader.brain import setups as tester
 from goldtrader.brain.gates import GateInput, gate_entry
+from goldtrader.brain.setups import SetupSpec
 from goldtrader.config.schema import StrategyConfig
 from goldtrader.contracts import GatewayState, Strict, StrategyProposal
 from goldtrader.data.features import add_features
@@ -52,7 +54,7 @@ TIMEFRAMES = (5, 15, 60, 240, 1440)
 
 PROMPT = register(
     "head_trader.system",
-    11,
+    12,
     "You are the Head trader of a gold (XAUUSD) trading desk on an Exness MT5 demo account. "
     "You decide. No rule hands you a signal: you look at the market yourself, form a view, and "
     "enter, exit, move a stop or wait on your own judgement. You answer for the result: every "
@@ -81,6 +83,23 @@ PROMPT = register(
     "on. A tested skill has numbers behind it, on history and on years no rule was tuned on; a "
     "note of kind skill that you wrote yourself does not. Retire a tested skill that stops "
     "working with retire_skill.\n"
+    "- Test before you trade. test_setup runs a setup you describe exactly (side, the "
+    "conditions that must hold, stop, target) over every stored minute of the last months, with "
+    "the spread paid, and answers at once: how many trades, the mean result in R, the earlier "
+    "and the later half of the period, and the same stop and target entered blindly. A setup "
+    "passes only with enough trades, both halves positive and a better result than blind entry. "
+    "The conditions are the readings you already use: the move over 15, 60 and 240 minutes, "
+    "where price sits in the 60 and 240 minute range, the 15-minute buying share, the "
+    "volatility ratio, how far price has run, a break of a high or low, the hour. The wake "
+    "message lists your setups with their numbers and says which hold right now, and the desk "
+    "wakes you when a passing one starts to hold. When the wake message says an entry must name "
+    "a tested setup, give its number as setup_id: the desk checks that it passed and holds now, "
+    "and sets the stop and target from the setup, so the trade is the one that was tested. Any "
+    "other entry is refused. A pass is weak evidence: a few months of prices, and every extra "
+    "setup you try makes a lucky pass likelier. So test ideas you can explain (why should "
+    "buyers or sellers be trapped there?), change one thing at a time, do not tune numbers "
+    "until something passes, and retire a setup (retire_setup) that stops working live. When "
+    "no setup passes, waiting is right: say so, and use the look to test your next idea.\n"
     "- A floor meeting is held each evening. The Coach scores every agent on the measured "
     "facts, you included, and what you decide there is shown to you at each wake under 'From "
     "the last floor meeting'. If something is going wrong and cannot wait for the evening, "
@@ -185,6 +204,8 @@ class HeadDecision(Strict):
     # with a wait: the levels that would make it a trade; the desk arms them as alarms
     enter_above: float | None = Field(None, gt=0)
     enter_below: float | None = Field(None, gt=0)
+    # with an entry: the tested setup it is taken on (brain/setups.py)
+    setup_id: int | None = Field(None, ge=1)
 
 
 def _check(out: HeadDecision) -> list[str]:
@@ -207,6 +228,19 @@ def _obj(props: dict[str, Any] | None = None) -> dict[str, Any]:
         "type": "object",
         "properties": props,
         "required": list(props),
+        "additionalProperties": False,
+    }
+
+
+def tester_schema() -> dict[str, Any]:
+    """The tool input for test_setup: the setup's own fields, only name, side, stop and target
+    required."""
+    js = SetupSpec.model_json_schema()
+    props = {k: {x: y for x, y in v.items() if x != "title"} for k, v in js["properties"].items()}
+    return {
+        "type": "object",
+        "properties": props,
+        "required": ["name", "side", "stop_atr", "target_r"],
         "additionalProperties": False,
     }
 
@@ -258,6 +292,10 @@ class HeadTrader:
         self._own_seen = 0
         self._pending: list[str] = []  # reasons waiting for a run that can take them
         self._cap_said_day = 0
+        self._arrays: Any = None  # the tester's readings of the frame, per run
+        self._setup_bar = 0  # the newest candle the passing setups were checked on
+        self._setup_woke: dict[int, int] = {}  # setup id -> when it last woke the trader
+        self._tests_run = 0
         self._restore()
         self._state: GatewayState | None = None
         self._looks: dict[str, int] = {}  # tool name -> calls in this run
@@ -346,6 +384,9 @@ class HeadTrader:
                     "by another trader); it is not your trade and not your result"
                 )
         self._trades_seen, self._own_seen = n, own
+        held = self._setup_wake(state, now)
+        if held:
+            reasons.append(held)
         if self.last_run_ms and not state.positions and state.entries_allowed:
             # a long sleep chosen earlier (before a restart, or while the market was shut)
             # does not outlast the cap once the market is open for entries
@@ -384,6 +425,242 @@ class HeadTrader:
             return None
         return "; ".join(dict.fromkeys(reasons))
 
+    # ------------------------------------------------------------------ tested setups
+    def _passing(self) -> list[tuple[int, SetupSpec, dict[str, Any]]]:
+        try:
+            rows = self.c.execute(
+                "SELECT id, spec_json, result_json FROM setups WHERE agent=? AND passes=1 "
+                "AND status='active' ORDER BY id",
+                (AGENT,),
+            ).fetchall()
+        except Exception:  # noqa: BLE001 - an older database without the table
+            return []
+        out = []
+        for r in rows:
+            try:
+                out.append((int(r[0]), SetupSpec(**json.loads(r[1])), json.loads(r[2])))
+            except Exception:  # noqa: BLE001 - a row from an older version of the tester
+                continue
+        return out
+
+    def _recent_arrays(self) -> Any:
+        """The tester's readings of the last three days: enough for every condition, light enough
+        to compute each minute."""
+        now_s = self.clock_ms() // 1000
+        bars = self.repo.load_bars(self.cfg.account.symbol, 60, start_s=now_s - 3 * 86400)
+        if len(bars) < 300:
+            return None
+        return tester.arrays(bars_to_frame(bars, 60))
+
+    def _setup_wake(self, state: GatewayState, now: int) -> str | None:
+        """A passing setup has started to hold: wake the trader, at most once in 20 minutes for
+        one setup. Checked once for each new candle."""
+        if state.positions or not state.entries_allowed or str(state.session) != "OPEN":
+            return None
+        minute = now // 60_000
+        if minute == self._setup_bar:
+            return None
+        self._setup_bar = minute
+        passing = self._passing()
+        if not passing:
+            return None
+        try:
+            a = self._recent_arrays()
+        except Exception:  # noqa: BLE001 - no candles: nothing to check
+            return None
+        if a is None:
+            return None
+        for sid, spec, _res in passing:
+            if now - self._setup_woke.get(sid, 0) < 20 * 60_000:
+                continue
+            if tester.active(spec, a):
+                self._setup_woke[sid] = now
+                return (
+                    f"your tested setup #{sid} '{spec.name}' holds now ({spec.side}): enter on it "
+                    "with setup_id, or name exactly what speaks against it"
+                )
+        return None
+
+    def _setup_live(self, sid: int) -> tuple[int, float]:
+        """Its real trades on one setup: how many closed, and their total in R."""
+        n, total = self.c.execute(
+            "SELECT COUNT(*), COALESCE(SUM(t.r_multiple), 0) FROM setup_entries e JOIN trades t "
+            "ON t.bundle_id=? AND ABS(t.entry_ms - e.at_ms) < 90000 WHERE e.setup_id=?",
+            (BUNDLE, sid),
+        ).fetchone()
+        return int(n), float(total or 0.0)
+
+    def _setup_lines(self, now: int) -> str:
+        try:
+            tried = self.c.execute(
+                "SELECT COUNT(*) FROM setups WHERE agent=?", (AGENT,)
+            ).fetchone()[0]
+        except Exception:  # noqa: BLE001 - an older database without the table
+            return ""
+        must = bool(self.hc.require_tested_setup)
+        lines = [
+            "Tested setups (test_setup; "
+            + (
+                "an entry MUST name one that passes and holds now as setup_id, any other entry "
+                "is refused"
+                if must
+                else "name one as setup_id when you enter on it"
+            )
+            + f"). Setups tried so far: {tried}; each extra try makes a lucky pass likelier."
+        ]
+        passing = self._passing()
+        try:
+            a = self._arrays_now() if passing else None
+        except Exception:  # noqa: BLE001
+            a = None
+        for sid, spec, res in passing:
+            # a pass goes stale: once a day it is run again on the newest prices
+            if a is not None and now - int(res.get("tested_ms") or 0) > 86_400_000:
+                res = {**tester.evaluate(spec, self._df(), a), "tested_ms": now}
+                self.c.execute(
+                    "UPDATE setups SET result_json=?, tested_ms=?, passes=? WHERE id=?",
+                    (json.dumps(res), now, int(bool(res["passes"])), sid),
+                )
+                if not res["passes"]:
+                    self.say(
+                        "note", f"Setup #{sid} '{spec.name}' no longer passes: {res['why_not']}"
+                    )
+                    continue
+            n, total = self._setup_live(sid)
+            if n >= 8 and total / n < -0.25:
+                self.c.execute("UPDATE setups SET status='failed_live' WHERE id=?", (sid,))
+                self.say(
+                    "note",
+                    f"Setup #{sid} '{spec.name}' is retired: {n} real trades, {total:+.1f} R",
+                )
+                continue
+            holds = "HOLDS NOW" if a is not None and tester.active(spec, a) else "does not hold now"
+            live = f"; live: {n} trades, {total:+.1f} R" if n else "; no live trade yet"
+            lines.append(
+                f"- #{sid} PASSES, {holds}: {spec.name}: {tester.describe(spec)}. "
+                f"{tester.numbers(res)}{live}"
+            )
+        if len(lines) == 1:
+            lines.append(
+                "- none passes yet"
+                + (
+                    ": you cannot enter. Use this look to test one or two setups you can explain."
+                    if must
+                    else ""
+                )
+            )
+        failed = self.c.execute(
+            "SELECT id, name, spec_json, result_json FROM setups WHERE agent=? AND passes=0 "
+            "ORDER BY tested_ms DESC LIMIT 8",
+            (AGENT,),
+        ).fetchall()
+        for r in failed:
+            try:
+                spec, res = SetupSpec(**json.loads(r[2])), json.loads(r[3])
+            except Exception:  # noqa: BLE001
+                continue
+            lines.append(
+                f"- #{r[0]} failed: {r[1]}: {tester.describe(spec)}. {res.get('n', 0)} trades, "
+                f"mean {float(res.get('mean_r') or 0):+.3f} R ({res.get('why_not')})"
+            )
+        return "\n".join(lines) + "\n\n"
+
+    def _arrays_now(self) -> Any:
+        if self._arrays is None:
+            self._arrays = tester.arrays(self._df())
+        return self._arrays
+
+    def test_setup(self, a: dict[str, Any]) -> dict[str, Any]:
+        now = self.clock_ms()
+        try:
+            spec = SetupSpec(**a)
+        except Exception as e:  # noqa: BLE001 - told back in words, to be corrected
+            return {"status": "refused", "error": " ".join(str(e).split())[:400]}
+        self._tests_run += 1
+        if self._tests_run > 4:
+            return {"status": "refused", "error": "four tests in one look: decide now"}
+        today = self.c.execute(
+            "SELECT COUNT(*) FROM setups WHERE agent=? AND tested_ms >= ?",
+            (AGENT, day_start_ms(now)),
+        ).fetchone()[0]
+        if today >= int(self.hc.setup_tests_per_day):
+            return {"status": "refused", "error": f"{today} setups tested today: enough for a day"}
+        res = {**tester.evaluate(spec, self._df(), self._arrays_now()), "tested_ms": now}
+        key = tester.spec_key(spec)
+        self.c.execute(
+            "INSERT INTO setups(created_ms, agent, name, spec_json, spec_key, result_json, "
+            "tested_ms, passes) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(agent, spec_key) DO UPDATE "
+            "SET name=excluded.name, result_json=excluded.result_json, "
+            "tested_ms=excluded.tested_ms, passes=excluded.passes, status='active'",
+            (
+                now,
+                AGENT,
+                spec.name,
+                spec.model_dump_json(),
+                key,
+                json.dumps(res),
+                now,
+                int(bool(res["passes"])),
+            ),
+        )
+        sid = self.c.execute(
+            "SELECT id FROM setups WHERE agent=? AND spec_key=?", (AGENT, key)
+        ).fetchone()[0]
+        return {
+            "status": "ok",
+            "setup_id": int(sid),
+            "passes": bool(res["passes"]),
+            "holds_now": tester.active(spec, self._arrays_now()),
+            "setup": tester.describe(spec),
+            "result": res,
+            "note": "a pass is weak evidence; a fail is a fail: do not tune numbers until it passes",
+        }
+
+    def retire_setup(self, a: dict[str, Any]) -> dict[str, Any]:
+        n = self.c.execute(
+            "UPDATE setups SET status='retired' WHERE id=? AND agent=?", (int(a["id"]), AGENT)
+        ).rowcount
+        return {"status": "ok" if n else "refused", "error": None if n else "no such setup"}
+
+    def _on_setup(self, d: HeadDecision, state: GatewayState) -> tuple[HeadDecision, str | None]:
+        """An entry on a tested setup: it must have passed, be for that side and hold now, and
+        the stop and target are the setup's, so the trade is the one that was tested."""
+        must = bool(self.hc.require_tested_setup)
+        if d.action != "enter" or (d.setup_id is None and not must):
+            return d, None
+        if d.setup_id is None:
+            return d, "no_tested_setup_named"
+        found = [x for x in self._passing() if x[0] == d.setup_id]
+        if not found:
+            return d, f"setup_{d.setup_id}_has_not_passed"
+        _sid, spec, _res = found[0]
+        if spec.side != d.side:
+            return d, f"setup_{d.setup_id}_is_a_{spec.side}"
+        try:
+            a = self._recent_arrays()
+        except Exception:  # noqa: BLE001
+            a = None
+        if a is None:
+            return d, "no_candles_to_check_the_setup"
+        if not tester.active(spec, a):
+            return d, f"setup_{d.setup_id}_does_not_hold_now"
+        atr = float(a["atr"][-2])
+        ref = state.ask if d.side == "long" else state.bid
+        if not ref or not atr > 0:
+            return d, "no_price_or_atr"
+        sign = 1 if d.side == "long" else -1
+        dist = spec.stop_atr * atr
+        return (
+            d.model_copy(
+                update={
+                    "stop_price": round(float(ref) - sign * dist, 2),
+                    "target_price": round(float(ref) + sign * dist * spec.target_r, 2),
+                    "thesis": f"[setup #{d.setup_id} {spec.name}] {d.thesis}"[:600],
+                }
+            ),
+            None,
+        )
+
     def _looks_line(self, now: int) -> str:
         """How many looks are left today, so it spaces its levels and its sleeps to last the day."""
         used = self.c.execute(
@@ -412,7 +689,8 @@ class HeadTrader:
     # ------------------------------------------------------------------ one run
     def run(self, why: str, state: GatewayState) -> str:
         now = self.clock_ms()
-        self._state, self._frame = state, None
+        self._state, self._frame, self._arrays = state, None, None
+        self._tests_run = 0
         self._looks = {}
         self.last_run_ms = now
         self.next_check_ms = now + self.hc.check_minutes * 60_000  # if the run fails
@@ -595,8 +873,8 @@ class HeadTrader:
         feats = self.features_fn(state)
         atr = feats.atr if feats is not None and feats.atr else None
         stop_atr = target_atr = None
-        problem = None
-        if d.action == "enter":
+        d, problem = self._on_setup(d, state)
+        if d.action == "enter" and problem is None:
             ref = state.ask if d.side == "long" else state.bid
             sign = 1 if d.side == "long" else -1
             if not atr or not ref:
@@ -710,6 +988,11 @@ class HeadTrader:
             ),
         )
         self._proposal_status(pid, "sent", result.status)
+        if d.action == "enter" and d.setup_id is not None and result.status == "executed":
+            self.c.execute(
+                "INSERT INTO setup_entries(setup_id, at_ms, side) VALUES (?,?,?)",
+                (int(d.setup_id), self.clock_ms(), d.side),
+            )
         tail = f" ({result.risk_code or result.detail})" if result.status != "executed" else ""
         return f"{d.action}: {result.status}{tail}"
 
@@ -752,6 +1035,7 @@ class HeadTrader:
             f"Your notes:\n{self._note_lines()}\n\n"
             f"Researcher's answers:\n{self._research_lines()}\n\n"
             f"Tested skills:\n{self._skill_lines()}\n\n"
+            f"{self._setup_lines(now)}"
             f"From the last floor meeting:\n{last_meeting_lines(self.c, AGENT)}\n\n"
             f"Your last decisions:\n" + "\n".join(decisions) + "\n\n"
             f"Your record: {json.dumps(self._record())}\n{self._record_lines()}\n\n"
@@ -1149,6 +1433,26 @@ class HeadTrader:
                 self.ask_researcher,
             ),
             (
+                "test_setup",
+                "Run a setup on every stored 1-minute candle of the last months, the spread paid, "
+                "and get the result at once. Give a name, the side, stop_atr (1 to 6) and "
+                "target_r (1 to 4), and only the conditions you want: move_15 / move_60 / "
+                "move_240 (up, down), pos_60_min/max and pos_240_min/max (0 = at the low of that "
+                "window, 1 = at the high), buying_15_min/max, vol_min/max (1-minute ATR against "
+                "its day median: under 0.8 calm, over 1.5 stress), run_60_min/max (how far price "
+                "ran in the trade's direction in 60 minutes, in ATRs; negative = a pullback), "
+                "trigger (break_high or break_low of the trigger_minutes before), hour_from / "
+                "hour_to (UTC), max_hold_minutes. At most four tests in one look.",
+                tester_schema(),
+                self.test_setup,
+            ),
+            (
+                "retire_setup",
+                "Retire one of your tested setups by its number (it stopped working).",
+                _obj({"id": {"type": "integer"}}),
+                self.retire_setup,
+            ),
+            (
                 "retire_skill",
                 "Retire one of the tested skills by its number (it stopped working).",
                 _obj({"id": {"type": "integer"}}),
@@ -1231,6 +1535,17 @@ class HeadTrader:
             return "note", f"Called a floor meeting: {a['reason']}"
         if name == "get_pressure":
             return "look", "Reading who is pushing: buyers or sellers"
+        if name == "test_setup":
+            if not ok:
+                return "note", f"Wanted to test a setup but was refused: {out.get('error')}"
+            verdict = "PASSES" if out.get("passes") else "fails"
+            return (
+                "note",
+                f"Tested setup #{out.get('setup_id')} '{a.get('name')}' on the stored prices: "
+                f"{verdict}. {tester.numbers(out.get('result') or {})}",
+            )
+        if name == "retire_setup":
+            return "note", f"Retired setup #{a['id']}"
         if name == "retire_skill":
             return "note", f"Retired tested skill #{a['id']}"
         return "look", name
