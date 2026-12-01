@@ -52,7 +52,7 @@ TIMEFRAMES = (5, 15, 60, 240, 1440)
 
 PROMPT = register(
     "head_trader.system",
-    9,
+    10,
     "You are the Head trader of a gold (XAUUSD) trading desk on an Exness MT5 demo account. "
     "You decide. No rule hands you a signal: you look at the market yourself, form a view, and "
     "enter, exit, move a stop or wait on your own judgement. You answer for the result: every "
@@ -69,7 +69,12 @@ PROMPT = register(
     "- Learn. Your notes are your memory between wakes: write a plan when you have one, a lesson "
     "when a trade taught you something, a skill when you have a setup you can describe exactly "
     "(when it applies, entry, stop, target, what cancels it). Retire notes that proved wrong. "
-    "Judge yourself on your own record, not on how sure you feel.\n"
+    "Judge yourself on your own record, not on how sure you feel. The wake message shows that "
+    "record split by side and by time of day, and what the review desk noted on your last "
+    "trades: read both before an entry, and say in your thesis when a trade goes against them. "
+    "They are a few trades, so treat them as hints to check, not as rules. After each of your "
+    "trades closes, write one lesson (write_note, kind lesson): what you saw, what happened, "
+    "and what you will do the same or differently. The wake message asks until you have.\n"
     "- Have ideas tested. With ask_researcher you can ask the Researcher to test a setup on years "
     "of price history (for example: does buying a pullback to the 1-hour average in an uptrend "
     "work?). An answer takes up to an hour and is shown to you at a later wake, so ask and carry "
@@ -664,6 +669,7 @@ class HeadTrader:
             f"Open position: {json.dumps(pos) if pos else 'none'}\n"
             f"{self._pause_line(now)}"
             f"{self._last_trade_line()}"
+            f"{self._lesson_due_line(now)}"
             f"{self._activity_line(now)}\n\n"
             f"Fresh readings, taken now:\n{self._fresh_lines()}\n\n"
             f"Your alarms:\n{self._alarm_lines()}\n\n"
@@ -672,7 +678,9 @@ class HeadTrader:
             f"Tested skills:\n{self._skill_lines()}\n\n"
             f"From the last floor meeting:\n{last_meeting_lines(self.c, AGENT)}\n\n"
             f"Your last decisions:\n" + "\n".join(decisions) + "\n\n"
-            f"Your record: {json.dumps(self._record())}\n\n"
+            f"Your record: {json.dumps(self._record())}\n{self._record_lines()}\n\n"
+            f"The review desk on your last trades (observations to check, not rules):\n"
+            f"{self._review_lines()}\n\n"
             "Decide from the fresh readings above (tools only for detail), then return the "
             "decision JSON."
         )
@@ -864,6 +872,102 @@ class HeadTrader:
             "net_usd": round(float(net), 2),
             "total_r": round(float(sum_r), 2),
         }
+
+    def _lesson_due_line(self, now: int) -> str:
+        """Found 2026-12-01: in three days and four trades it wrote no lesson at all, so nothing
+        a trade taught it was there at the next look. Asked until written, for one day."""
+        r = self.c.execute(
+            "SELECT side, net_pnl, exit_reason, exit_ms FROM trades WHERE bundle_id=? "
+            "ORDER BY exit_ms DESC LIMIT 1",
+            (BUNDLE,),
+        ).fetchone()
+        if r is None or r[3] is None or now - int(r[3]) > 86_400_000:
+            return ""
+        written = self.c.execute(
+            "SELECT COUNT(*) FROM agent_notes WHERE agent=? AND kind='lesson' AND created_ms >= ?",
+            (AGENT, int(r[3])),
+        ).fetchone()[0]
+        if written:
+            return ""
+        return (
+            f"You have NOT written a lesson for that trade ({r[0]}, {float(r[1]):+.2f} USD, closed "
+            f"by {r[2]}). Write one now with write_note (kind lesson): what you saw, what "
+            "happened, what you will do the same or differently.\n"
+        )
+
+    def _record_lines(self) -> str:
+        """Its own closed trades split by side and by time of day (UTC hour of entry), so a
+        pattern in its own results is in front of it. Small numbers: said so."""
+        rows = self.c.execute(
+            "SELECT side, entry_ms, exit_ms, net_pnl, r_multiple, exit_reason FROM trades "
+            "WHERE bundle_id=? AND exit_ms IS NOT NULL ORDER BY exit_ms",
+            (BUNDLE,),
+        ).fetchall()
+        if not rows:
+            return "No closed trades of your own yet."
+
+        def session(ms: int) -> str:
+            h = (int(ms) // 3_600_000) % 24
+            if h < 7:
+                return "Asia (00-07 UTC)"
+            if h < 12:
+                return "London (07-12 UTC)"
+            if h < 17:
+                return "London/New York overlap (12-17 UTC)"
+            return "New York and late (17-24 UTC)"
+
+        def one(label: str, part: list[Any]) -> str:
+            won = sum(1 for r in part if float(r[3]) > 0)
+            return (
+                f"- {label}: {len(part)} trades, {won} won, net "
+                f"{sum(float(r[3]) for r in part):+.2f} USD, "
+                f"{sum(float(r[4] or 0) for r in part):+.2f} R"
+            )
+
+        lines = []
+        for side in ("long", "short"):
+            part = [r for r in rows if r[0] == side]
+            if part:
+                lines.append(one(side, part))
+        seen: dict[str, list[Any]] = {}
+        for r in rows:
+            seen.setdefault(session(r[1]), []).append(r)
+        lines += [one(k, v) for k, v in seen.items()]
+        stopped = sorted(
+            (int(r[2]) - int(r[1])) / 60_000 for r in rows if float(r[3]) < 0 and r[1] and r[2]
+        )
+        if stopped:
+            mid = stopped[len(stopped) // 2]
+            lines.append(
+                f"- your {len(stopped)} losing trades lasted {stopped[0]:.0f} to {stopped[-1]:.0f} "
+                f"minutes (middle one {mid:.0f}): a loss within minutes of entry means the stop "
+                "sat inside the ordinary swing or the entry was late"
+            )
+        if len(rows) < 20:
+            lines.append(f"- only {len(rows)} trades so far: hints, not proof")
+        return "\n".join(lines)
+
+    def _review_lines(self) -> str:
+        """What the review desk wrote after its last three trades. Found 2026-12-01: 75 such
+        lessons were on file and the trader they were about had never been shown one."""
+        try:
+            rows = self.c.execute(
+                "SELECT t.side, t.net_pnl, t.exit_ms, l.text FROM lessons l JOIN trades t "
+                "ON t.trade_id = l.trade_id WHERE t.bundle_id=? AND t.trade_id IN ("
+                "SELECT trade_id FROM trades WHERE bundle_id=? ORDER BY exit_ms DESC LIMIT 3) "
+                "ORDER BY t.exit_ms DESC, l.id LIMIT 6",
+                (BUNDLE, BUNDLE),
+            ).fetchall()
+        except Exception:  # noqa: BLE001 - an older database without the table
+            rows = []
+        return (
+            "\n".join(
+                f"- {r[0]} {float(r[1]):+.2f} USD, closed {_iso(r[2])}: "
+                f"{' '.join(str(r[3]).split())[:300]}"
+                for r in rows
+            )
+            or "- nothing yet"
+        )
 
     # ------------------------------------------------------------------ tools
     def _tools(self) -> list[Tool]:
@@ -1303,13 +1407,27 @@ class HeadTrader:
         n = self.c.execute(
             "SELECT COUNT(*) FROM agent_notes WHERE agent=? AND active=1", (AGENT,)
         ).fetchone()[0]
+        made_room = None
+        if n >= MAX_NOTES and a["kind"] == "lesson":
+            # lessons roll: a new one must never be lost because the notebook is full
+            old = self.c.execute(
+                "SELECT id FROM agent_notes WHERE agent=? AND active=1 AND kind='lesson' "
+                "ORDER BY id LIMIT 1",
+                (AGENT,),
+            ).fetchone()
+            if old is not None:
+                self.c.execute("UPDATE agent_notes SET active=0 WHERE id=?", (old[0],))
+                made_room, n = int(old[0]), n - 1
         if n >= MAX_NOTES:
             return {"status": "refused", "error": f"{n} notes are active; retire one first"}
         cur = self.c.execute(
             "INSERT INTO agent_notes(agent, created_ms, kind, text) VALUES (?,?,?,?)",
             (AGENT, self.clock_ms(), a["kind"], " ".join(str(a["text"]).split())[:400]),
         )
-        return {"status": "kept", "id": cur.lastrowid}
+        out: dict[str, Any] = {"status": "kept", "id": cur.lastrowid}
+        if made_room is not None:
+            out["retired_oldest_lesson"] = made_room
+        return out
 
     def retire_note(self, a: dict[str, Any]) -> dict[str, Any]:
         cur = self.c.execute(

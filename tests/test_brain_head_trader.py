@@ -299,7 +299,9 @@ def test_it_can_ask_the_researcher_and_is_shown_the_answers_and_the_tested_skill
     assert said == [f"Asked the Researcher: {ask}"]
     told = fake.requests[0].messages[0]["content"]
     assert "Researcher's answers:\n- none yet" in told and "Tested skills:\n- none yet" in told
-    assert "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 9
+    assert (
+        "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 10
+    )
     # two waiting is the most; three in a day is the most
     assert head.ask_researcher({"question": "Does a London breakout work?"})["status"] == "asked"
     third = head.ask_researcher({"question": "Does fading a spike work?"})
@@ -475,7 +477,7 @@ def test_it_reads_buying_against_selling_and_is_told_how_active_it_has_been():
     assert lv["today_low"]["away_usd"] <= 0 <= lv["today_high"]["away_usd"]
     told = fake.requests[0].messages[0]["content"]
     assert "Your activity: 0 waits in a row, 0 entries today" in told
-    assert "get_pressure" in head.spec.system_prompt.text and head.spec.system_prompt.version == 9
+    assert "get_pressure" in head.spec.system_prompt.text and head.spec.system_prompt.version == 10
     said = [r[0] for r in conn.execute("SELECT text FROM agent_activity WHERE kind='look'")]
     assert said == ["Reading who is pushing: buyers or sellers"]
     fake.script("standard", [WAIT])
@@ -616,3 +618,62 @@ def test_the_owners_hand_placed_trade_is_not_its_loss_and_refused_orders_are_not
     ).fetchall()
     assert desk and all("Set by the desk" in r[2] for r in desk)
     assert all(r[1] > 4000.2 + 1 if r[0] == "price_above" else r[1] < 4000.0 - 1 for r in desk)
+
+
+def test_it_sees_its_own_record_the_review_lessons_and_is_asked_for_a_lesson():
+    """Found 2026-12-01: the review desk had 75 lessons on file and the Head trader saw none,
+    had no split of its own results, and wrote no lesson after any of its trades."""
+    head, _gw, fake, conn, _clock = _head()
+    hour = 3_600_000
+    day = NOW - NOW % (24 * hour)
+    trade = (
+        "INSERT INTO trades(trade_id, position_id, bundle_id, side, volume, entry_ms, exit_ms, "
+        "entry_price, exit_price, gross_pnl, spread_cost, slippage_cost, commission, swap, "
+        "net_pnl, r_multiple, exit_reason) VALUES (?, ?, ?, ?, 0.01, ?, ?, 4000, 3994, ?, 0, 0, "
+        "0, 0, ?, ?, ?)"
+    )
+    early = day + 30 * 60_000  # today 00:30 UTC
+    conn.execute(
+        trade,
+        ("t1", 1, "head_trader", "short", early, early + 9 * 60_000, -6.6, -6.6, -1.2, "stop"),
+    )
+    noon = day + 12 * hour + 5 * 60_000  # today 12:05 UTC
+    conn.execute(
+        trade, ("t2", 2, "head_trader", "short", noon, noon + 7 * 60_000, 8.2, 8.2, 2.2, "target")
+    )
+    conn.execute(
+        trade, ("t3", 3, None, "long", noon, NOW - 60_000, -6.2, -6.2, 0, "stop")
+    )  # by hand
+    lesson = "INSERT INTO lessons(created_ms, trade_id, text, norm_text) VALUES (?,?,?,?)"
+    conn.execute(lesson, (NOW, "t1", "Early-Asia short stopped in 9 minutes", "a"))
+    conn.execute(lesson, (NOW, "t3", "The hand-placed long", "b"))
+    fake.script("standard", [WAIT])
+    head.step(state())
+    told = fake.requests[-1].messages[0]["content"]
+    assert "- short: 2 trades, 1 won, net +1.60 USD, +1.00 R" in told and "- long:" not in told
+    assert "- Asia (00-07 UTC): 1 trades, 0 won" in told
+    assert "- London/New York overlap (12-17 UTC): 1 trades, 1 won" in told
+    assert "your 1 losing trades lasted 9 to 9 minutes" in told and "only 2 trades so far" in told
+    assert "Early-Asia short stopped in 9 minutes" in told and "hand-placed long" not in told
+    assert "You have NOT written a lesson for that trade (short, +8.20 USD" in told
+    # once a lesson is written the reminder stops
+    assert head.write_note({"kind": "lesson", "text": "Overlap shorts paid"})["status"] == "kept"
+    head.next_check_ms = 0
+    head.last_run_ms = 0
+    fake.script("standard", [WAIT])
+    head.step(state())
+    assert "NOT written a lesson" not in fake.requests[-1].messages[0]["content"]
+
+
+def test_a_new_lesson_replaces_the_oldest_when_the_notebook_is_full():
+    from goldtrader.brain.head_trader import MAX_NOTES
+
+    head, _gw, _fake, conn, _clock = _head()
+    for i in range(MAX_NOTES - 1):
+        assert head.write_note({"kind": "plan", "text": f"plan {i}"})["status"] == "kept"
+    first = head.write_note({"kind": "lesson", "text": "old lesson"})["id"]
+    assert head.write_note({"kind": "plan", "text": "one too many"})["status"] == "refused"
+    out = head.write_note({"kind": "lesson", "text": "new lesson"})
+    assert out["status"] == "kept" and out["retired_oldest_lesson"] == first
+    active = "SELECT COUNT(*) FROM agent_notes WHERE active=1"
+    assert conn.execute(active).fetchone()[0] == MAX_NOTES
