@@ -1003,3 +1003,32 @@ def test_the_floor_shows_the_meeting_in_progress_the_last_meetings_and_the_guida
     finally:
         srv.stop()
         conn.close()
+
+
+def test_the_owner_can_mark_a_hand_placed_trade_as_their_own(tmp_path):
+    path = _db(tmp_path)
+    c = connect(path)
+    c.execute(
+        "INSERT INTO incidents(opened_ms, severity, kind, summary) VALUES "
+        "(?, 'warning', 'unknown_position', 'position 555 (long 0.01 @ 3652.0) not in journal')",
+        (NOW,),
+    )
+    c.commit()
+    c.close()
+    srv = DashboardServer(path, Gateway(), port=0, clock_ms=lambda: NOW, commands=True)
+    srv.start()
+    try:
+        p = srv.port
+        ask = {"step": "prepare", "kind": "mine"}
+        assert _cmd(p, "/api/command", ask)[0] == 400  # which trade?
+        assert _cmd(p, "/api/command", {**ask, "position_id": 556})[0] == 404  # no such incident
+        code, prep = _cmd(p, "/api/command", {**ask, "position_id": 555})
+        assert code == 200 and prep["kind"] == "mine"
+        code, done = _cmd(p, "/api/command", {"step": "confirm", "token": prep["token"]})
+        assert code == 200
+        c = connect(path)
+        row = c.execute("SELECT kind, position_id, status FROM dashboard_commands").fetchone()
+        c.close()
+        assert tuple(row) == ("mine", 555, "queued")
+    finally:
+        srv.stop()

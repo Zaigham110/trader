@@ -298,6 +298,19 @@ def test_dashboard_commands_become_checked_intents(tmp_path):
         assert run("resume")[0] == "done" and not gclient.state().paused
         assert run("pause", age_ms=61_000)[0] == "expired" and not gclient.state().paused
         assert run("enter")[0] == "refused" and run("close")[0] == "refused"  # unknown / no id
+        # the owner marks a hand-placed trade as their own: its incident is closed, no order goes
+        brain_repo.c.execute(
+            "INSERT INTO incidents(opened_ms, severity, kind, summary) VALUES "
+            "(?, 'warning', 'unknown_position', 'position 555 (long 0.01 @ 3652.0) not in journal')",
+            (clock.ms,),
+        )
+        assert tuple(run("mine", 556)) == ("refused", "no open incident for that position")
+        assert run("mine", 555)[0] == "done"
+        closed, text = brain_repo.c.execute(
+            "SELECT closed_ms, summary FROM incidents WHERE kind='unknown_position'"
+        ).fetchone()
+        assert closed and text.endswith("(the owner marked this as their own trade)")
+        assert run("mine", 555)[0] == "refused"  # already closed
         # stop to entry while the price is below the entry: the risk engine refuses it
         status, detail = run("breakeven", pid)
         assert status == "refused" and "stop" in detail
@@ -322,6 +335,6 @@ def test_dashboard_commands_become_checked_intents(tmp_path):
         n = brain_repo.c.execute(
             "SELECT COUNT(*) FROM alerts WHERE kind='owner_command'"
         ).fetchone()[0]
-        assert n == 10  # every command is alerted, whatever became of it
+        assert n == 13  # every command is alerted, whatever became of it
     finally:
         gw.stop()

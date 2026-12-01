@@ -69,7 +69,8 @@ def connect_readonly(db_path: Path | str) -> sqlite3.Connection:
 INBOX = "dashboard_chat_inbox"
 COMMANDS_TABLE = "dashboard_commands"
 # Owner commands the page may queue (D-083). None opens a trade or changes a limit.
-COMMAND_KINDS = ("pause", "resume", "kill", "close", "breakeven")
+# "mine": the owner marks a hand-placed trade as their own, which closes its incident
+COMMAND_KINDS = ("pause", "resume", "kill", "close", "breakeven", "mine")
 COMMAND_TOKEN_MS = 30_000
 # Time machine parameters the page may ask for (the same lists as backtest/timemachine.py,
 # repeated here because this process must not import the backtest or risk code).
@@ -376,6 +377,20 @@ class DashboardServer:
                 if row is None:
                     return 404, {"error": "position_not_open"}
                 pos = dict(row)
+            elif kind == "mine":
+                if isinstance(pid, bool) or not isinstance(pid, int):
+                    return 400, {"error": "bad_position"}
+                ro = connect_readonly(self.db_path)
+                try:
+                    row = ro.execute(
+                        "SELECT id FROM incidents WHERE kind='unknown_position' AND closed_ms IS NULL "
+                        "AND summary LIKE ?",
+                        (f"position {pid} %",),
+                    ).fetchone()
+                finally:
+                    ro.close()
+                if row is None:
+                    return 404, {"error": "incident_not_open"}
             else:
                 pid = None
             token = __import__("secrets").token_hex(16)

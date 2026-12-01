@@ -807,6 +807,17 @@ class BrainService:
                 if st is not None and st.kill_switch:
                     return "refused", "the kill switch is on; it can only be reset from Telegram"
             intent = intent_cls(kind=kind, reason="owner, from the dashboard", **base)
+        elif kind == "mine" and position_id is not None:
+            # Found 2026-12-01: the owner's own hand-placed trade left an 'unknown position'
+            # incident open on the dashboard for a day, with no way to say "that was me".
+            # Nothing goes to the broker: the incident is closed with the owner's word on it.
+            n = c.execute(
+                "UPDATE incidents SET closed_ms=?, acknowledged_ms=COALESCE(acknowledged_ms, ?), "
+                "summary = summary || ' (the owner marked this as their own trade)' "
+                "WHERE kind='unknown_position' AND closed_ms IS NULL AND summary LIKE ?",
+                (now, now, f"position {int(position_id)} %"),
+            ).rowcount
+            return ("done", "") if n else ("refused", "no open incident for that position")
         elif kind == "close" and position_id is not None:
             intent = intent_cls(kind="exit", position_id=int(position_id), reason="manual", **base)
         elif kind == "breakeven" and position_id is not None:

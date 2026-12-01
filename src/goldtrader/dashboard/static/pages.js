@@ -486,7 +486,7 @@ function drawRisk(r, h) {
 
   const list = (id, items, empty, make) => { const b = $(id); clear(b); if (!items.length) b.appendChild(el("div", "empty", empty)); for (const it of items) b.appendChild(make(it)); };
   list("rkAlerts", h.alerts, "No alerts yet.", a => { const row = el("div", "row " + (a.severity === "critical" ? "bad" : a.severity === "warning" ? "warn" : "")); row.appendChild(el("span", "t", dateHm(a.created_ms))); const x = el("span", "x"); x.appendChild(el("span", "who", a.kind.replace(/_/g, " "))); x.appendChild(document.createTextNode(a.message)); row.appendChild(x); return row; });
-  list("rkInc", h.incidents, "No incident has ever been opened.", i => { const row = el("div", "row " + (i.closed_ms ? "" : "bad")); row.appendChild(el("span", "t", dateHm(i.opened_ms))); const x = el("span", "x"); x.appendChild(el("span", "who", i.kind.replace(/_/g, " "))); x.appendChild(document.createTextNode(i.summary + (i.closed_ms ? " (closed " + dateHm(i.closed_ms) + ")" : " (OPEN)"))); row.appendChild(x); return row; });
+  list("rkInc", h.incidents, "No incident has ever been opened.", i => { const row = el("div", "row " + (i.closed_ms ? "" : "bad")); row.appendChild(el("span", "t", dateHm(i.opened_ms))); const x = el("span", "x"); x.appendChild(el("span", "who", i.kind.replace(/_/g, " "))); x.appendChild(document.createTextNode(i.summary + (i.closed_ms ? " (closed " + dateHm(i.closed_ms) + ")" : " (OPEN)"))); row.appendChild(x); const m = !i.closed_ms && i.kind === "unknown_position" && CT.on ? /^position (\d+) /.exec(i.summary) : null; if (m) { const b = el("button", "btn", "This was my trade"); b.type = "button"; b.addEventListener("click", () => startCmd("mine", Number(m[1]))); row.appendChild(b); } return row; });
   list("rkCost", h.ai_cost, "No AI calls in the last 7 days.", d => { const w = el("div", "costday"); const top = el("div", "meter-top"); top.appendChild(el("b", null, d.day)); top.appendChild(el("span", "num", "$" + d.cost.toFixed(2) + " · " + d.calls + " calls" + (d.failed ? ", " + d.failed + " failed" : ""))); w.appendChild(top); w.appendChild(el("div", "dim small", d.agents.slice(0, 5).map(a => a.agent.replace(/_/g, " ") + " $" + a.cost.toFixed(2)).join(" · "))); return w; });
 }
 async function loadRisk() {
@@ -585,7 +585,7 @@ get("/api/glossary").then(g => { HP.data = g; GT.glossary = g.terms; annotate(do
 
 /* ====================================================================== Owner controls (D-083) */
 const CT = {on: false, instance: "demo", timer: null, recent: []};
-const CMD_NAME = {pause: "Pause entries", resume: "Resume entries", kill: "Kill switch", close: "Close position", breakeven: "Stop to entry"};
+const CMD_NAME = {pause: "Pause entries", resume: "Resume entries", kill: "Kill switch", close: "Close position", breakeven: "Stop to entry", mine: "Mark as my own trade"};
 const CMD_RESULT = {done: "Done", refused: "Refused", failed: "Failed", expired: "Not carried out: it waited too long", queued: "Waiting for the system", working: "Being carried out"};
 async function postCmd(body) {
   const r = await fetch("/api/command", {method: "POST", headers: {"Content-Type": "application/json", "X-Dashboard": "1"}, body: JSON.stringify(body)});
@@ -596,6 +596,7 @@ function cmdText(kind, pos) {
   const g = snap && snap.gateway, long = pos && pos.side === "long", px = g && pos ? (long ? g.bid : g.ask) : null;
   if (kind === "pause") return "New entries will be blocked. An open trade keeps its stop and its target. You can resume from this page.";
   if (kind === "resume") return "New entries will be allowed again.";
+  if (kind === "mine") return "This incident was opened because a trade was placed by hand in MetaTrader and not by the system. Marking it as your own trade closes the incident. Nothing is sent to the broker and no trade is changed.";
   if (kind === "kill") return "Every open position is closed at the market price now, pending orders are cancelled and trading stops. It can be switched back on only from Telegram.";
   if (kind === "close") return "Close the " + pos.side + " of " + pos.volume + " lot opened at " + f2(pos.price_open) + " at the market price" + (px != null ? ", now about " + f2(px) + ": about " + signed((long ? px - pos.price_open : pos.price_open - px) * pos.volume * 100) + " USD before costs." : ".");
   return "Move the stop of the " + pos.side + " from " + f2(pos.sl) + " to its entry price " + f2(pos.price_open) + ". This is refused unless the price is on the winning side of the entry, because a stop may only move toward profit.";
@@ -603,7 +604,7 @@ function cmdText(kind, pos) {
 function closeSheet() { clearInterval(CT.timer); const s = $("sheet"); if (s) s.remove(); $("scrim").hidden = !$("drawer").hidden ? false : true; }
 async function startCmd(kind, positionId) {
   const [code, prep] = await postCmd({step: "prepare", kind, position_id: positionId == null ? undefined : positionId});
-  if (code !== 200) { alertSheet("That cannot be done right now", code === 404 ? "That position is no longer open." : code === 503 ? "Commands are switched off for this dashboard." : "The dashboard server refused the request (" + code + ")."); return; }
+  if (code !== 200) { alertSheet("That cannot be done right now", code === 404 ? (kind === "mine" ? "That incident is already closed." : "That position is no longer open.") : code === 503 ? "Commands are switched off for this dashboard." : "The dashboard server refused the request (" + code + ")."); return; }
   closeSheet();
   const sh = el("div", "sheet" + (prep.instance === "live" ? " live" : "")); sh.id = "sheet"; sh.setAttribute("role", "dialog"); sh.setAttribute("aria-modal", "true");
   if (prep.instance === "live") sh.appendChild(el("div", "sheet-live", "LIVE ACCOUNT: this acts on real money"));

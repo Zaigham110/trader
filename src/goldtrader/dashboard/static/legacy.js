@@ -112,7 +112,7 @@ function renderHeader(s) {
     + (gw ? ". Session " + gw.session + ". ATR " + (gw.atr != null ? f2(gw.atr) : "–") : "") + ". AI calls today $" + f2(s.costs.today) + ". Open Risk & health for details.";
   const b = $("banner"), msgs = [];
   if (!s.gateway_reachable) msgs.push("Gateway is not reachable. Account and price figures are the last recorded ones.");
-  for (const i of s.incidents) msgs.push("Incident: " + i.kind + ": " + i.summary);
+  for (const i of s.incidents) msgs.push(i.kind === "unknown_position" ? "A trade was placed by hand, not by the system: " + i.summary + ". If it was yours, open Risk & health and press \"This was my trade\"." : "Incident: " + i.kind + ": " + i.summary);
   b.textContent = msgs.join("  "); b.classList.toggle("show", msgs.length > 0);
 }
 function kv(parent, k, v, cls) { parent.appendChild(el("span", "dim", k)); parent.appendChild(el("span", cls, v)); }
