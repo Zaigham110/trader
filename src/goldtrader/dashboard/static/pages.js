@@ -668,6 +668,64 @@ function drawControls(list) {
   if (cot && research) { const c = cot.closest(".card"), grid = c.parentElement, sec = el("section"); sec.appendChild(c); research.appendChild(sec); grid.classList.remove("g-live"); }
 })();
 
+/* ====================================================================== Company page */
+const CO = {built: false};
+const BOOKN = {proven: "Proven: tested setups", practice: "Practice: untested ideas", paper: "Free: paper only", other: "Other: by hand or old rules"};
+function coTable(heads) { const t = el("table"), h = el("tr"); for (const c of heads) h.appendChild(el("th", null, c)); t.appendChild(h); return t; }
+function coRow(t, cells) { const r = el("tr"); for (const c of cells) { if (c instanceof Node) { const td = el("td"); td.appendChild(c); r.appendChild(td); } else r.appendChild(el("td", c && c.cls ? c.cls : null, c && c.cls ? c.v : c)); } t.appendChild(r); return r; }
+function buildCompany() {
+  const root = $("companyNew"); clear(root); CO.built = true;
+  const s1 = el("section", "grid g-2");
+  for (const [id, title] of [["coBooks", "Trading today, by book (demo money)"], ["coCost", "AI cost today, by role (real money)"]]) { const c = card(title); c.appendChild(el("div")).id = id; s1.appendChild(c); }
+  root.appendChild(s1);
+  const s2 = el("section", "grid g-2");
+  for (const [id, title] of [["coAsks", "Needs your yes"], ["coTargets", "Targets"]]) { const c = card(title); c.appendChild(el("div")).id = id; s2.appendChild(c); }
+  root.appendChild(s2);
+  const s3 = el("section", "grid g-2");
+  for (const [id, title] of [["coDec", "CEO decisions"], ["coHist", "Last 14 days"]]) { const c = card(title); c.appendChild(el("div", "scroll")).id = id; s3.appendChild(c); }
+  root.appendChild(s3);
+  const s4 = el("section", "grid"); const c4 = card("Setups tested on history"); c4.appendChild(el("div", "scroll")).id = "coSetups"; s4.appendChild(c4); root.appendChild(s4);
+}
+function usd(v) { return v == null ? "–" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2); }
+function drawCompany(d) {
+  const t = d.today, bk = $("coBooks"), cs = $("coCost"); clear(bk); clear(cs);
+  if (!t) { bk.appendChild(el("div", "empty", "The first statement is written by the brain within 15 minutes of its start.")); cs.appendChild(el("div", "empty", "No statement yet.")); }
+  else {
+    if (t.ceo_note) bk.appendChild(el("div", "lead", "CEO: " + t.ceo_note));
+    const tb = coTable(["Book", "Trades", "Won", "Result USD", "Result R"]);
+    for (const k of ["proven", "practice", "paper", "other"]) { const b = t.books[k]; if (k === "other" && !b.trades) continue;
+      coRow(tb, [BOOKN[k], {cls: "num", v: String(b.trades)}, {cls: "num", v: String(b.won)}, {cls: "num " + (b.net_usd > 0 ? "up" : b.net_usd < 0 ? "down" : "dim"), v: k === "paper" ? "–" : usd(b.net_usd)}, {cls: "num", v: usd(b.r)}]); }
+    bk.appendChild(tb);
+    bk.appendChild(el("div", "dim small", "Statement for " + t.day + " UTC" + (t.final ? "" : ", day still running") + ". Head trader looks: " + t.looks + ". Setups tested today: " + t.research.tested_day + ", passing now: " + t.research.passing + "."));
+    const c = t.costs, ct = coTable(["Role", "Spent USD", "Line USD", ""]);
+    for (const r of c.roles) { const track = el("span", "bar-track"), fill = el("i", r.line_usd && r.spent_usd / r.line_usd >= 0.9 ? "neg" : "pos"); fill.style.width = (r.line_usd ? Math.min(100, Math.max(1.5, r.spent_usd / r.line_usd * 100)) : 0) + "%"; track.appendChild(fill);
+      const row = coRow(ct, [r.name, {cls: "num", v: r.spent_usd.toFixed(2)}, {cls: "num dim", v: r.line_usd == null ? "–" : r.line_usd.toFixed(2)}, track]); row.title = r.job; }
+    cs.appendChild(ct);
+    cs.appendChild(el("div", "lead", "Today " + c.day_usd.toFixed(2) + " of " + c.day_limit_usd.toFixed(2) + " USD. Month so far " + c.month_usd.toFixed(2) + " of " + c.month_limit_usd.toFixed(0) + " USD; at this pace " + c.month_pace_usd.toFixed(0) + " USD for the month."));
+  }
+  const list = (id, items, empty, make) => { const b = $(id); clear(b); if (!items.length) b.appendChild(el("div", "empty", empty)); for (const it of items) b.appendChild(make(it)); };
+  list("coAsks", d.asks, "Nothing is waiting for you.", a => { const row = el("div", "row warn"); row.appendChild(el("span", "t", dateHm(a.created_ms))); row.appendChild(el("span", "x", a.text)); return row; });
+  list("coTargets", d.targets, "No targets are set.", g => { const row = el("div", "check " + (g.status === "done" ? "ok" : "no")); row.appendChild(el("span", "check-mark", g.status === "done" ? "DONE" : g.status === "missed" ? "MISSED" : "BY " + g.by)); row.appendChild(el("div", null, g.text)); return row; });
+  list("coDec", d.decisions, "No decision recorded yet.", x => { const row = el("div", "row"); row.appendChild(el("span", "t", dateHm(x.at_ms))); const b = el("span", "x"); b.appendChild(el("span", "who", x.by.replace(/_/g, " "))); b.appendChild(document.createTextNode(x.decision + " Reason: " + x.reason)); row.appendChild(b); return row; });
+  const hs = $("coHist"); clear(hs);
+  if (!d.history.length) hs.appendChild(el("div", "empty", "Statements appear here day by day."));
+  else { const ht = coTable(["Day", "Proven", "Practice", "Paper R", "Demo USD", "AI USD", "Tested"]);
+    for (const h of d.history) { const b = h.books || {}; const n = k => b[k] ? String(b[k].trades) : "0";
+      coRow(ht, [h.day, {cls: "num", v: n("proven")}, {cls: "num", v: n("practice")}, {cls: "num", v: b.paper ? usd(b.paper.r) : "–"}, {cls: "num " + (h.demo_net_usd > 0 ? "up" : h.demo_net_usd < 0 ? "down" : "dim"), v: usd(h.demo_net_usd)}, {cls: "num", v: h.ai_usd == null ? "–" : h.ai_usd.toFixed(2)}, {cls: "num", v: String(h.tested == null ? "–" : h.tested)}]); }
+    hs.appendChild(ht); }
+  const su = $("coSetups"); clear(su);
+  if (!d.setups.length) su.appendChild(el("div", "empty", "No setup has been tested yet."));
+  else { const st = coTable(["#", "Setup", "By", "Trades", "Won", "Mean R", "Verdict"]);
+    for (const s of d.setups) coRow(st, [{cls: "num dim", v: String(s.id)}, s.name, s.by.replace(/_/g, " "), {cls: "num", v: s.trades == null ? "–" : String(s.trades)}, {cls: "num", v: s.won_pct == null ? "–" : s.won_pct + "%"}, {cls: "num " + (s.mean_r > 0 ? "up" : "down"), v: s.mean_r == null ? "–" : usd(s.mean_r)}, {cls: s.passes ? "up" : "dim", v: s.status !== "active" ? s.status.replace(/_/g, " ") : s.passes ? "PASSES" : "fails"}]);
+    su.appendChild(st); }
+}
+async function loadCompany() {
+  if (!CO.built) buildCompany();
+  try { drawCompany(await get("/api/company")); annotate($("page-company")); } catch (e) { /* the banner covers a dead server */ }
+}
+GT.hooks.company = () => loadCompany();
+setInterval(() => { if (GT.page === "company" && !document.hidden) loadCompany(); }, 30000);
+
 /* ---------- wiring ---------- */
 GT.hooks.overview = () => { drawOverview(); drawControls(); };
 GT.hooks.assistant = () => { const m = $("msgs"); if (m) m.scrollTop = m.scrollHeight; };

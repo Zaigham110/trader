@@ -241,6 +241,8 @@ class DashboardServer:
                         return self._json(200, srv.read_plain(data.lab, srv.clock_ms()))
                     if url.path == "/api/risk":
                         return self._json(200, srv.risk_info())
+                    if url.path == "/api/company":
+                        return self._json(200, srv.read_plain(data.company))
                     if url.path == "/api/health":
                         return self._json(200, srv.read(data.health_page))
                     if url.path == "/api/trades":

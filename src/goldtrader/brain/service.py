@@ -291,6 +291,10 @@ class BrainService:
             self.scheduler.add(Job("learning", self._learning_job, daily_at_utc="23:30"))
             self.scheduler.add(Job("veto_report", self._veto_report_job, every_seconds=900))
         self.scheduler.add(Job("cot", self._cot_job, every_seconds=REFRESH_HOURS * 3600))
+        self.scheduler.add(Job("golive", self._golive_job, every_seconds=900))
+        # the company's daily statement: kept fresh for the page, sent to the owner once a day
+        self.scheduler.add(Job("company", self._company_job, every_seconds=900))
+        self.scheduler.add(Job("daily_report", self._daily_report_job, daily_at_utc="22:50"))
         self.scheduler.add(Job("learning_loop", self._learning_loop_job, every_seconds=300))
         self.scheduler.add(Job("shadow", self._shadow_job, every_seconds=60))
         self.scheduler.add(Job("review", self._review_job, every_seconds=60))
@@ -473,8 +477,11 @@ class BrainService:
         veto.store(
             self.repo.c, veto.REPORT_NAME, veto.build(self.repo.c, self.cfg, self.strat, now), now
         )
-        # the go-live checklist for the dashboard's Risk & health page (D-083); the dashboard
-        # itself loads no trading code, so it reads the stored result
+
+    def _golive_job(self) -> None:
+        """The go-live checklist for the dashboard's Risk & health page (D-083); the dashboard
+        itself loads no trading code, so it reads the stored result."""
+        now = self.clock_ms()
         try:
             from goldtrader.report.scorecard import go_live_checklist
 
@@ -483,6 +490,49 @@ class BrainService:
             veto.store(self.repo.c, "golive", body, now)
         except Exception:  # noqa: BLE001 - a report must never stop the loop
             log.exception("go-live checklist failed")
+
+    def _company_job(self) -> None:
+        """Keep today's statement fresh for the Company page and close yesterday's."""
+        from goldtrader.llm.budget import day_start_ms
+        from goldtrader.report import company
+
+        now = self.clock_ms()
+        try:
+            company.store(self.repo.c, company.daily(self.repo.c, self.cfg, now), now)
+            y = day_start_ms(now) - company.DAY_MS
+            old = company.stored(self.repo.c, y)
+            if old is not None and not old.get("final"):
+                rep = company.daily(self.repo.c, self.cfg, now, y)
+                self.repo.c.execute(
+                    "INSERT INTO stored_reports(name, at_ms, body_json) VALUES (?,?,?) "
+                    "ON CONFLICT(name) DO UPDATE SET at_ms=excluded.at_ms, "
+                    "body_json=excluded.body_json",
+                    (company.report_name(y), now, json.dumps(rep)),
+                )
+        except Exception:  # noqa: BLE001 - a report must never stop the loop
+            log.exception("company statement failed")
+
+    def _daily_report_job(self) -> None:
+        """Send the owner the day's statement, once per UTC day (a restart after 22:50 must not
+        send it twice)."""
+        from goldtrader.llm.budget import day_start_ms
+        from goldtrader.report import company
+
+        now = self.clock_ms()
+        key = f"report_sent:{company.day_name(day_start_ms(now))}"
+        try:
+            if company.setting(self.repo.c, key, None) is not None:
+                return
+            rep = company.daily(self.repo.c, self.cfg, now)
+            company.store(self.repo.c, rep, now)
+            self.repo.alert("info", "daily_report", company.text(rep), {"day": rep["day"]})
+            self.repo.c.execute(
+                "INSERT OR REPLACE INTO company_settings(key, value_json, at_ms, by) "
+                "VALUES (?,?,?,?)",
+                (key, json.dumps(now), now, "brain"),
+            )
+        except Exception:  # noqa: BLE001 - a report must never stop the loop
+            log.exception("daily report failed")
 
     def _learning_loop_job(self) -> None:
         """Learning loop (D-064): grade new signal decisions, judge the paper candidates and,

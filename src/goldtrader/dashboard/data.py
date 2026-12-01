@@ -853,6 +853,76 @@ def positioning(conn: sqlite3.Connection, now_ms: int) -> dict[str, Any] | None:
     }
 
 
+def company(conn: sqlite3.Connection) -> dict[str, Any]:
+    """The Company page (2026-12-02): the latest daily statement, the last 14 days, the tested
+    setups, the CEO's decisions and targets, and what waits for the owner."""
+    out: dict[str, Any] = {
+        "today": stored_report(conn, "company:latest"),
+        "history": [],
+        "setups": [],
+        "decisions": [],
+        "asks": [],
+        "targets": [],
+    }
+    if table_exists(conn, "stored_reports"):
+        for (body,) in conn.execute(
+            "SELECT body_json FROM stored_reports WHERE name LIKE 'company:2%' "
+            "ORDER BY name DESC LIMIT 14"
+        ):
+            rep = _loads(body, None)
+            if isinstance(rep, dict):
+                out["history"].append(
+                    {
+                        "day": rep.get("day"),
+                        "final": rep.get("final"),
+                        "books": rep.get("books"),
+                        "demo_net_usd": rep.get("demo_net_usd"),
+                        "ai_usd": (rep.get("costs") or {}).get("day_usd"),
+                        "tested": (rep.get("research") or {}).get("tested_day"),
+                        "looks": rep.get("looks"),
+                    }
+                )
+    if table_exists(conn, "setups"):
+        for r in conn.execute(
+            "SELECT id, agent, name, passes, status, tested_ms, result_json FROM setups "
+            "ORDER BY passes DESC, tested_ms DESC LIMIT 60"
+        ):
+            res = _loads(r[6], {}) or {}
+            out["setups"].append(
+                {
+                    "id": r[0],
+                    "by": r[1],
+                    "name": r[2],
+                    "passes": bool(r[3]),
+                    "status": r[4],
+                    "tested_ms": r[5],
+                    "trades": res.get("n"),
+                    "won_pct": res.get("won_pct"),
+                    "mean_r": res.get("mean_r"),
+                    "why_not": res.get("why_not"),
+                }
+            )
+    if table_exists(conn, "ceo_decisions"):
+        out["decisions"] = [
+            {"at_ms": r[0], "by": r[1], "decision": r[2], "reason": r[3]}
+            for r in conn.execute(
+                "SELECT at_ms, by, decision, reason FROM ceo_decisions ORDER BY at_ms DESC LIMIT 30"
+            )
+        ]
+    if table_exists(conn, "owner_asks"):
+        out["asks"] = [
+            {"id": r[0], "created_ms": r[1], "text": r[2]}
+            for r in conn.execute(
+                "SELECT id, created_ms, text FROM owner_asks WHERE closed_ms IS NULL ORDER BY id"
+            )
+        ]
+    if table_exists(conn, "company_settings"):
+        r = conn.execute("SELECT value_json FROM company_settings WHERE key='targets'").fetchone()
+        got = _loads(r[0], []) if r else []
+        out["targets"] = got if isinstance(got, list) else []
+    return out
+
+
 def stored_report(conn: sqlite3.Connection, name: str) -> dict[str, Any] | None:
     if not table_exists(conn, "stored_reports"):
         return None

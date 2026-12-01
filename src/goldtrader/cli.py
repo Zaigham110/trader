@@ -141,6 +141,56 @@ def config_check(config: Path = typer.Argument(..., exists=True)) -> None:
     )
 
 
+@app.command("company-report")
+def company_report(
+    config: Path = typer.Option(Path("config/demo.yaml"), exists=True),
+    db: Path = typer.Option(Path("state/demo.sqlite")),
+) -> None:
+    """Print today's company statement (trading by book, AI cost by role, research)."""
+    from goldtrader.report import company
+
+    conn = connect(db)
+    now = int(datetime.now(tz=UTC).timestamp() * 1000)
+    typer.echo(company.text(company.daily(conn, _load(config), now)))
+
+
+@app.command("company-note")
+def company_note(
+    kind: str = typer.Argument(..., help="decide | ask | close-ask | target"),
+    text: str = typer.Argument(..., help="The decision, the ask, the ask's id, or the target"),
+    reason: str = typer.Option("", help="decide: why; target: the date it is due (YYYY-MM-DD)"),
+    status: str = typer.Option("open", help="target: open | done | missed"),
+    by: str = typer.Option("ceo_session"),
+    db: Path = typer.Option(Path("state/demo.sqlite")),
+) -> None:
+    """Record a CEO decision, something that needs the owner's yes, or a target."""
+    conn = connect(db)
+    migrate(conn)
+    now = int(datetime.now(tz=UTC).timestamp() * 1000)
+    if kind == "decide":
+        conn.execute(
+            "INSERT INTO ceo_decisions(at_ms, by, decision, reason) VALUES (?,?,?,?)",
+            (now, by, text, reason),
+        )
+    elif kind == "ask":
+        conn.execute("INSERT INTO owner_asks(created_ms, by, text) VALUES (?,?,?)", (now, by, text))
+    elif kind == "close-ask":
+        conn.execute("UPDATE owner_asks SET closed_ms=? WHERE id=?", (now, int(text)))
+    elif kind == "target":
+        row = conn.execute("SELECT value_json FROM company_settings WHERE key='targets'").fetchone()
+        targets = [t for t in (json.loads(row[0]) if row else []) if t.get("text") != text]
+        targets.append({"by": reason, "text": text, "status": status})
+        targets.sort(key=lambda t: str(t.get("by")))
+        conn.execute(
+            "INSERT OR REPLACE INTO company_settings(key, value_json, at_ms, by) VALUES (?,?,?,?)",
+            ("targets", json.dumps(targets), now, by),
+        )
+    else:
+        raise typer.BadParameter("kind must be decide, ask, close-ask or target")
+    conn.commit()
+    typer.echo("recorded")
+
+
 @app.command("db-init")
 def db_init(db: Path = typer.Option(Path("state/demo.sqlite"))) -> None:
     """Create or migrate the SQLite database."""
