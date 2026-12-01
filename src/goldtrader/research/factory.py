@@ -45,6 +45,7 @@ STRESS = 1.5
 UNSEEN_MIN_TRADES = 60
 UNSEEN_MIN_T = 2.0
 UNSEEN_PER_NIGHT = 3
+WAITING = "cleared the search years; waits for a turn on the unseen years"
 KEEP_NEAR = 15  # near misses kept in `setups` each night, for the page and the Researcher
 
 SESSIONS = {"asia": (0, 7), "london": (7, 12), "new_york": (12, 17), "late": (17, 22)}
@@ -399,6 +400,24 @@ def run(
 
     # 3. what cleared every search-year test
     finalists = [(spec, res) for spec, res in scored if res["screen"]]
+    # with those of earlier nights that cleared the search years and still wait for their turn
+    # on the unseen years (found on the first night: 38 cleared, 3 were shown, 35 were dropped)
+    for sj in conn.execute(
+        "SELECT spec_json FROM setups WHERE agent=? AND passes=0 AND status='active' "
+        "AND result_json LIKE ?",
+        (AGENT, f'%"{WAITING}%'),
+    ).fetchall():
+        try:
+            spec = SetupSpec(**json.loads(sj[0]))
+        except Exception:  # noqa: BLE001
+            continue
+        if tester.spec_key(spec) in seen:
+            continue
+        res = scorer.score(spec)
+        if res["screen"]:
+            finalists.append((spec, res))
+        else:
+            _save(conn, spec, res, False, now_ms)
     finalists.sort(key=lambda x: x[1]["t"], reverse=True)
     summary["screened"] = len(finalists)
 
@@ -426,7 +445,7 @@ def run(
                     )
             del old_scorer, old
     for spec, res in finalists[UNSEEN_PER_NIGHT:]:
-        res = {**res, "why_not": "cleared the search years; waits for a turn on the unseen years"}
+        res = {**res, "why_not": WAITING}
         _save(conn, spec, res, False, now_ms)
     # near misses, so the page and the Researcher see what came close
     near = [(s, r) for s, r in scored if r["n"] >= MIN_TRADES and not r["screen"]]
@@ -434,7 +453,10 @@ def run(
     for spec, res in near[: max(0, KEEP_NEAR - len(finalists))]:
         _save(conn, spec, res, False, now_ms)
 
-    best = max(scored, key=lambda x: x[1]["t"], default=None)
+    # the best of those with enough trades to mean something (the first night named one with 2)
+    best = max(
+        (x for x in scored if x[1]["n"] >= MIN_TRADES), key=lambda x: x[1]["t"], default=None
+    )
     summary.update(
         {
             "passed": len(passed),
