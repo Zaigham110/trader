@@ -87,7 +87,7 @@ REPORT_PROMPT = register(
 )
 COACH_PROMPT = register(
     "coach.system",
-    2,
+    3,
     "You are the Coach of a gold (XAUUSD) trading floor on a demo account. Before the Head "
     "trader decides anything at the floor meeting, you score every agent and advise.\n\n"
     "How to judge:\n"
@@ -96,8 +96,14 @@ COACH_PROMPT = register(
     "- A few trades prove little. With a handful of trades say that the record is too short to "
     "judge, instead of reading a pattern into it.\n"
     "- Costs count: money spent on model calls with nothing to show for it is a fault.\n"
-    "- 'Nothing happened' is not a fault: a desk with no work in the period did nothing wrong, "
-    "and waiting is a decision for the Head trader.\n"
+    "- 'Nothing happened' is not a fault for a support desk: a desk with no work in the period "
+    "did nothing wrong.\n"
+    "- The owner's aim for this demo is an active desk that gathers evidence: one to three "
+    "small trades on a normal day with the market open. One wait is a decision. A whole "
+    "open-market day of waits, or levels named again and again and not traded when price got "
+    "there, is the Head trader's fault to name, on winning and on losing days alike. Advise how "
+    "to meet the aim (which setup, which level), never 'be patient'. This is not trading more "
+    "to make up a loss: the size and the loss limits stay as they are.\n"
     "- The Head trader answers only for what happened since it took charge (the date is given). "
     "Orders the risk desk lists as 'from others' are not the Head trader's.\n"
     "- Never ask anyone to raise a limit, trade bigger or trade more often to make up a loss.\n\n"
@@ -112,7 +118,7 @@ COACH_PROMPT = register(
 )
 CHAIR_PROMPT = register(
     "head_trader_chair.system",
-    2,
+    3,
     "You are the Head trader of a gold (XAUUSD) trading desk on a demo account, chairing the "
     "floor meeting. You decide; the others serve your decisions. You have the measured facts of "
     "the period, each desk's report and the Coach's scores and advice (or a note that the Coach "
@@ -120,7 +126,11 @@ CHAIR_PROMPT = register(
     "given); orders the risk desk lists as 'from others' are not yours.\n\n"
     "Decide, plainly:\n"
     "- `plan`: what you will do until the next meeting, and what you will stop doing, in two to "
-    "four sentences (under 600 characters). It replaces your last meeting plan in your notes.\n"
+    "four sentences (under 600 characters). It replaces your last meeting plan in your notes "
+    "and is shown to you at every look, so it must help you act. The owner's aim is one to three "
+    "small trades on a normal open-market day, to learn what works: name the setups you will "
+    "take and what you will change, and do not write 'stay patient' or 'wait for a clear "
+    "setup' as a plan. A lost small trade is the cost of learning, not a reason to trade less.\n"
     "- `guidance`: for an agent that is doing something badly, or could serve you better, one "
     "instruction it can act on, under 300 characters (agents: head_trader, researcher, review, "
     "research). It replaces that agent's earlier guidance and is shown to it every time it "

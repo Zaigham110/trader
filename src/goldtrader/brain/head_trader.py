@@ -52,7 +52,7 @@ TIMEFRAMES = (5, 15, 60, 240, 1440)
 
 PROMPT = register(
     "head_trader.system",
-    10,
+    11,
     "You are the Head trader of a gold (XAUUSD) trading desk on an Exness MT5 demo account. "
     "You decide. No rule hands you a signal: you look at the market yourself, form a view, and "
     "enter, exit, move a stop or wait on your own judgement. You answer for the result: every "
@@ -122,9 +122,17 @@ PROMPT = register(
     "- The Researcher tests fixed rules. 'No rule passed' means that rule has no edge when traded "
     "blindly; it does not forbid a trade you read from the market now. Ask the Researcher your "
     "own questions about what you see, not only the meeting's.\n"
-    "- When you wait, say what you are waiting for and set price alarms at the levels that would "
-    "make it a trade (a break of a range, a pullback to a level), so the market wakes you and "
-    "not only the clock. Cancel alarms that no longer serve a plan. With no position in an open "
+    "- When you wait, say what you are waiting for and give the levels that would make it a "
+    "trade in the decision itself: enter_above is the price above the market (a break of a "
+    "high, the top of a range you would sell) and enter_below the price below it (a break of a "
+    "low, a pullback you would buy). The desk arms both and wakes you the moment price gets "
+    "there, with your own words. That wake is the trade you asked for: enter as you planned, "
+    "with the stop and target you had in mind, unless something you can name has changed. "
+    "'Price is now at the level' is not a change, it is the plan; and naming a new, further "
+    "level each time yours is reached is the fault the owner sees as a desk that never trades. "
+    "A wait in an open market without at least one of the two levels is a wait with no plan. "
+    "Each wait replaces the levels of the wait before. Use set_alarm for anything else you "
+    "want to be woken for. Cancel alarms that no longer serve a plan. With no position in an open "
     "market you are woken again within the hour at the latest, so never set an after_minutes "
     "alarm just to recheck: next_check_minutes does that. A time alarm is for a known moment, "
     "such as a news release. When your position is closed, your alarms are cleared with it.\n\n"
@@ -160,6 +168,10 @@ _DECIDE_NOW = (
 )
 
 
+DESK_ALARM = "Set by the desk"
+PLAN_ALARM = "Your own plan"
+
+
 class HeadDecision(Strict):
     action: Literal["wait", "enter", "exit", "move_stop"]
     side: Literal["long", "short"] | None = None
@@ -170,6 +182,9 @@ class HeadDecision(Strict):
     thesis: str = Field(min_length=20, max_length=600)
     invalidation: str = Field(min_length=10, max_length=300)
     next_check_minutes: int = Field(ge=5, le=240)
+    # with a wait: the levels that would make it a trade; the desk arms them as alarms
+    enter_above: float | None = Field(None, gt=0)
+    enter_below: float | None = Field(None, gt=0)
 
 
 def _check(out: HeadDecision) -> list[str]:
@@ -425,44 +440,80 @@ class HeadTrader:
         return outcome
 
     def _desk_alarms(self, out: HeadDecision, state: GatewayState) -> None:
-        """A wait with no price alarm leaves only the clock to wake it. Found 2026-11-30: told
-        three ways to set an alarm when it waits, it still waited 17 looks without one while
-        gold moved 50 USD. So the desk arms the last hour's high and low itself."""
+        """What wakes it after a wait. Found 2026-11-30: told three ways to set an alarm when it
+        waits, it waited 17 looks without one while gold moved 50 USD, so the desk arms the last
+        hour's high and low. Found 2026-12-01: in 42 of 57 waits it named the level it wanted and
+        never armed it, price got there between two looks, and the next look called that price
+        'chasing' and named a further one; and one desk alarm 30 USD under the market kept every
+        new one from being set for four hours. So the wait carries its levels, the desk arms
+        them, and each wait replaces the levels of the wait before."""
         if out.action != "wait" or state.positions or not state.entries_allowed:
             return
         if str(state.session) != "OPEN" or state.bid is None or state.ask is None:
+            return
+        bid, ask, now = float(state.bid), float(state.ask), self.clock_ms()
+        self.c.execute(
+            "UPDATE agent_alarms SET status='cancelled' WHERE agent=? AND status='active' "
+            "AND (reason LIKE ? OR reason LIKE ?)",
+            (AGENT, DESK_ALARM + "%", PLAN_ALARM + "%"),
+        )
+        plan, armed = " ".join(out.thesis.split())[:240], 0
+        for kind, level, word in (
+            ("price_above", out.enter_above, "above"),
+            ("price_below", out.enter_below, "below"),
+        ):
+            if level is None:
+                continue
+            away = float(level) - ask if kind == "price_above" else bid - float(level)
+            if away < 0.3:
+                continue  # already there: it would fire at once
+            self.c.execute(
+                "INSERT INTO agent_alarms(agent, created_ms, kind, value, reason) VALUES (?,?,?,?,?)",
+                (
+                    AGENT,
+                    now,
+                    kind,
+                    float(level),
+                    f"{PLAN_ALARM} of {_iso(now)}: price has reached {float(level):.2f}, the level "
+                    f"you named. You wrote: {plan} -- Enter as you planned, or name exactly what "
+                    "has changed since",
+                ),
+            )
+            self.say("alarm", f"Its own level is armed: wake if price goes {word} {level:,.2f}")
+            armed += 1
+        if armed:
             return
         last = self.c.execute(
             "SELECT action FROM proposals WHERE bot=? ORDER BY created_ms DESC LIMIT 2", (AGENT,)
         ).fetchall()
         if len(last) < 2 or any(r[0] != "wait" for r in last):
             return  # one wait is a decision; a row of them without an alarm is the fault
-        armed = self.c.execute(
-            "SELECT COUNT(*) FROM agent_alarms WHERE agent=? AND status='active' AND kind != 'time'",
-            (AGENT,),
-        ).fetchone()[0]
-        if armed:
-            return
         try:
             hour = self.get_pressure({})["by_minutes"]["60"]
         except Exception:  # noqa: BLE001 - no candles to read a range from
             return
-        for kind, level, word in (
-            ("price_above", float(hour["high"]), "high"),
-            ("price_below", float(hour["low"]), "low"),
-        ):
-            away = level - float(state.ask) if kind == "price_above" else float(state.bid) - level
+        high, low = float(hour["high"]), float(hour["low"])
+        # an alarm of its own far from the market is not a plan for this market
+        near = max(15.0, high - low)
+        if self.c.execute(
+            "SELECT COUNT(*) FROM agent_alarms WHERE agent=? AND status='active' AND kind != 'time' "
+            "AND ABS(value - ?) <= ?",
+            (AGENT, bid, near),
+        ).fetchone()[0]:
+            return
+        for kind, level, word in (("price_above", high, "high"), ("price_below", low, "low")):
+            away = level - ask if kind == "price_above" else bid - level
             if away < 1.0:
                 continue  # it would fire at once
             self.c.execute(
                 "INSERT INTO agent_alarms(agent, created_ms, kind, value, reason) VALUES (?,?,?,?,?)",
                 (
                     AGENT,
-                    self.clock_ms(),
+                    now,
                     kind,
                     level,
-                    f"Set by the desk because you waited without an alarm: the last hour's {word} "
-                    "is being broken. Decide whether to follow the break or fade it",
+                    f"{DESK_ALARM} because you waited without naming a level: the last hour's "
+                    f"{word} is being broken. Decide whether to follow the break or fade it",
                 ),
             )
             self.say("alarm", f"The desk set an alarm at the last hour's {word}, {level:,.2f}")

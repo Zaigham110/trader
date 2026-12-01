@@ -300,7 +300,7 @@ def test_it_can_ask_the_researcher_and_is_shown_the_answers_and_the_tested_skill
     told = fake.requests[0].messages[0]["content"]
     assert "Researcher's answers:\n- none yet" in told and "Tested skills:\n- none yet" in told
     assert (
-        "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 10
+        "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 11
     )
     # two waiting is the most; three in a day is the most
     assert head.ask_researcher({"question": "Does a London breakout work?"})["status"] == "asked"
@@ -477,7 +477,7 @@ def test_it_reads_buying_against_selling_and_is_told_how_active_it_has_been():
     assert lv["today_low"]["away_usd"] <= 0 <= lv["today_high"]["away_usd"]
     told = fake.requests[0].messages[0]["content"]
     assert "Your activity: 0 waits in a row, 0 entries today" in told
-    assert "get_pressure" in head.spec.system_prompt.text and head.spec.system_prompt.version == 10
+    assert "get_pressure" in head.spec.system_prompt.text and head.spec.system_prompt.version == 11
     said = [r[0] for r in conn.execute("SELECT text FROM agent_activity WHERE kind='look'")]
     assert said == ["Reading who is pushing: buyers or sellers"]
     fake.script("standard", [WAIT])
@@ -677,3 +677,45 @@ def test_a_new_lesson_replaces_the_oldest_when_the_notebook_is_full():
     assert out["status"] == "kept" and out["retired_oldest_lesson"] == first
     active = "SELECT COUNT(*) FROM agent_notes WHERE active=1"
     assert conn.execute(active).fetchone()[0] == MAX_NOTES
+
+
+def test_a_wait_carries_its_levels_and_each_wait_replaces_the_last():
+    """Found 2026-12-01: 42 of 57 waits named a level and armed nothing, and one stale desk alarm
+    far under the market blocked every new one for four hours."""
+    head, _gw, fake, conn, _clock = _head()
+    active = "SELECT kind, value, reason FROM agent_alarms WHERE status='active' ORDER BY id"
+    fake.script("standard", [{**WAIT, "enter_above": 4010.0, "enter_below": 3990.0}])
+    head.step(state())
+    rows = conn.execute(active).fetchall()
+    assert [(r[0], r[1]) for r in rows] == [("price_above", 4010.0), ("price_below", 3990.0)]
+    assert all(r[2].startswith("Your own plan") and "middle of its range" in r[2] for r in rows)
+    # the next wait names one new level: the old two are gone, a level at the market is skipped
+    head.next_check_ms = 0
+    head.last_run_ms = 0
+    fake.script("standard", [{**WAIT, "enter_above": 4000.3, "enter_below": 3995.0}])
+    head.step(state())
+    assert [(r[0], r[1]) for r in conn.execute(active).fetchall()] == [("price_below", 3995.0)]
+    # price gets there: it is woken with its own words
+    head.last_run_ms = 0
+    fake.script("standard", [WAIT])
+    head.step(state(bid=3994.9, ask=3995.1))
+    woken = conn.execute(
+        "SELECT text FROM agent_activity WHERE kind='wake' ORDER BY id DESC LIMIT 1"
+    ).fetchone()[0]
+    assert "the level you named" in woken and "Enter as you planned" in woken
+
+
+def test_a_far_alarm_of_its_own_does_not_stop_the_desk_alarms():
+    head, _gw, fake, conn, _clock = _head()
+    far = {"kind": "price_below", "value": 3900.0, "reason": "a level from this morning"}
+    fake.script("standard", [ToolCall("a", "set_alarm", far), WAIT])
+    head.step(state())
+    for _ in range(3):
+        head.next_check_ms = 0
+        head.last_run_ms = 0
+        fake.script("standard", [WAIT])
+        head.step(state())
+    desk = conn.execute(
+        "SELECT COUNT(*) FROM agent_alarms WHERE status='active' AND reason LIKE 'Set by the desk%'"
+    ).fetchone()[0]
+    assert desk >= 1

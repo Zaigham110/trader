@@ -534,7 +534,7 @@ def test_a_wordy_answer_is_cut_where_it_is_stored_not_refused():
     assert len(conn.execute("SELECT message FROM alerts").fetchone()[0]) == 500
     specs = mt.specs(CFG)
     assert specs["meeting_report"].max_tokens == 2048
-    assert {s.system_prompt.version for s in specs.values()} == {2}
+    assert {s.system_prompt.version for s in specs.values()} == {2, 3}
     assert "under 300 characters" in specs["coach"].system_prompt.text
 
 
