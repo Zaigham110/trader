@@ -719,3 +719,20 @@ def test_a_far_alarm_of_its_own_does_not_stop_the_desk_alarms():
         "SELECT COUNT(*) FROM agent_alarms WHERE status='active' AND reason LIKE 'Set by the desk%'"
     ).fetchone()[0]
     assert desk >= 1
+
+
+def test_the_look_cap_is_said_once_and_the_looks_left_are_shown():
+    """Found 2026-12-01: it used all its looks by 17:21 UTC and went quiet with no word."""
+    head, _gw, fake, conn, _clock = _head()
+    fake.script("standard", [WAIT])
+    head.step(state())
+    assert "Looks today: 1 used" in head._looks_line(head.clock_ms())
+    head.hc = head.hc.model_copy(update={"max_runs_per_day": 1})
+    for _ in range(2):
+        head.next_check_ms = 0
+        head.last_run_ms = 1
+        assert head.step(state()) is None
+    said = conn.execute(
+        "SELECT COUNT(*) FROM agent_activity WHERE text LIKE 'It has used all 1 looks%'"
+    ).fetchone()[0]
+    assert said == 1

@@ -157,7 +157,10 @@ class HeadTraderConfig(Frozen):
     tier: str = "standard"
     check_minutes: int = Field(default=30, ge=5, le=240)  # when a run failed to say
     min_gap_s: int = Field(default=120, ge=30, le=3600)  # never woken more often than this
-    max_runs_per_day: int = Field(default=60, ge=1, le=500)
+    # Found 2026-12-01: with its own entry levels armed it was woken about three times as often,
+    # used all 60 looks by 17:21 UTC and saw nothing for the rest of the day. The AI budget
+    # (llm.daily_budget_usd) is the spending limit; this only stops a runaway loop.
+    max_runs_per_day: int = Field(default=90, ge=1, le=500)
     # The longest it may sleep while the market is open for entries and it holds no position
     # (found 2026-11-30: it slept 2 to 4 hours at a time and looked 4 times in a day).
     max_sleep_open_minutes: int = Field(default=45, ge=5, le=240)

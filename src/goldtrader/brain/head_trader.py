@@ -257,6 +257,7 @@ class HeadTrader:
         self._trades_seen: int | None = None
         self._own_seen = 0
         self._pending: list[str] = []  # reasons waiting for a run that can take them
+        self._cap_said_day = 0
         self._restore()
         self._state: GatewayState | None = None
         self._looks: dict[str, int] = {}  # tool name -> calls in this run
@@ -372,8 +373,32 @@ class HeadTrader:
         if runs >= self.hc.max_runs_per_day:
             self._pending = reasons  # an alarm that fired is told at the next run, not lost
             self.next_check_ms = now + 30 * 60_000
+            if self._cap_said_day != day_start_ms(now):
+                # Found 2026-12-01: it stopped looking at 17:21 UTC and nothing on the page said so
+                self._cap_said_day = day_start_ms(now)
+                self.say(
+                    "sleep",
+                    f"It has used all {runs} looks allowed for today and will not look again "
+                    "before 00:00 UTC",
+                )
             return None
         return "; ".join(dict.fromkeys(reasons))
+
+    def _looks_line(self, now: int) -> str:
+        """How many looks are left today, so it spaces its levels and its sleeps to last the day."""
+        used = self.c.execute(
+            "SELECT COUNT(*) FROM agent_runs WHERE agent=? AND started_ms >= ?",
+            (AGENT, day_start_ms(now)),
+        ).fetchone()[0]
+        left = max(0, int(self.hc.max_runs_per_day) - used)
+        hours = max(0.1, (day_start_ms(now) + 86_400_000 - now) / 3_600_000)
+        line = f"Looks today: {used} used, {left} left for the {hours:.1f} hours until 00:00 UTC."
+        if left < hours * 3:
+            line += (
+                " That is few: name levels further from the price and sleep longer, or you will "
+                "be blind before the day ends."
+            )
+        return line
 
     def step(self, state: GatewayState | None) -> str | None:
         """Called every couple of seconds by the brain. Returns the outcome of a run, if one ran."""
@@ -730,6 +755,7 @@ class HeadTrader:
             f"From the last floor meeting:\n{last_meeting_lines(self.c, AGENT)}\n\n"
             f"Your last decisions:\n" + "\n".join(decisions) + "\n\n"
             f"Your record: {json.dumps(self._record())}\n{self._record_lines()}\n\n"
+            f"{self._looks_line(now)}\n\n"
             f"The review desk on your last trades (observations to check, not rules):\n"
             f"{self._review_lines()}\n\n"
             "Decide from the fresh readings above (tools only for detail), then return the "
