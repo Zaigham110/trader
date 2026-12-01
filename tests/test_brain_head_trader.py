@@ -808,3 +808,13 @@ def test_it_is_woken_when_a_passing_setup_starts_to_hold():
         "SELECT text FROM agent_activity WHERE kind='wake' ORDER BY id DESC LIMIT 1"
     ).fetchone()[0]
     assert "your tested setup #" in woken and "holds now" in woken
+
+
+def test_a_wait_with_no_passing_setup_and_no_test_is_sent_back_once():
+    head, _gw, fake, conn, _clock = _head(cfg=_cfg(require_tested_setup=True))
+    spec = {"name": "every minute long", "side": "long", "stop_atr": 2.0, "target_r": 1.0}
+    fake.script("standard", [WAIT, ToolCall("a", "test_setup", spec), WAIT])
+    assert head.step(state()) == "wait"
+    assert conn.execute("SELECT COUNT(*) FROM setups").fetchone()[0] == 1
+    asked = [m for m in fake.requests[-1].messages if "call test_setup now" in str(m["content"])]
+    assert len(asked) == 1

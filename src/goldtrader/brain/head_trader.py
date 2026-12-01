@@ -296,6 +296,7 @@ class HeadTrader:
         self._setup_bar = 0  # the newest candle the passing setups were checked on
         self._setup_woke: dict[int, int] = {}  # setup id -> when it last woke the trader
         self._tests_run = 0
+        self._test_asked = False
         self._restore()
         self._state: GatewayState | None = None
         self._looks: dict[str, int] = {}  # tool name -> calls in this run
@@ -309,7 +310,7 @@ class HeadTrader:
             build_messages=self._messages,
             output_model=HeadDecision,
             tools=self._tools(),
-            check=_check,
+            check=self._check_run,
             timeout_s=float(self.hc.timeout_s),
             max_turns=14,
             max_cost_usd=float(self.hc.max_cost_usd),
@@ -426,6 +427,36 @@ class HeadTrader:
         return "; ".join(dict.fromkeys(reasons))
 
     # ------------------------------------------------------------------ tested setups
+    def _check_run(self, out: HeadDecision) -> list[str]:
+        """The decision's own checks, and one more. Found 2026-12-01: with no passing setup it
+        was told the look was for testing, and twice it waited without testing anything. So such
+        a wait is sent back, once in a look."""
+        bad = _check(out)
+        s = self._state
+        if (
+            not bad
+            and out.action == "wait"
+            and self.hc.require_tested_setup
+            and not getattr(self, "_test_asked", False)
+            and self._tests_run == 0
+            and s is not None
+            and str(s.session) == "OPEN"
+            and not s.positions
+            and not self._passing()
+        ):
+            today = self.c.execute(
+                "SELECT COUNT(*) FROM setups WHERE agent=? AND tested_ms >= ?",
+                (AGENT, day_start_ms(self.clock_ms())),
+            ).fetchone()[0]
+            if today < int(self.hc.setup_tests_per_day):
+                self._test_asked = True
+                bad.append(
+                    "no setup passes and you tested none in this look: call test_setup now "
+                    "with one to three setups you can explain (name, side, stop_atr, target_r "
+                    "and the conditions), read the results, then return the decision"
+                )
+        return bad
+
     def _passing(self) -> list[tuple[int, SetupSpec, dict[str, Any]]]:
         try:
             rows = self.c.execute(
@@ -697,7 +728,7 @@ class HeadTrader:
     def run(self, why: str, state: GatewayState) -> str:
         now = self.clock_ms()
         self._state, self._frame, self._arrays = state, None, None
-        self._tests_run = 0
+        self._tests_run, self._test_asked = 0, False
         self._looks = {}
         self.last_run_ms = now
         self.next_check_ms = now + self.hc.check_minutes * 60_000  # if the run fails
