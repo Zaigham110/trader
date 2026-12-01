@@ -84,6 +84,12 @@ head_trader:
   max_runs_per_day: 40
   max_sleep_open_minutes: 60
   setup_tests_per_day: 6
+  # 2026-12-02 (owner: "Do All"): three books. Proven needs a tested setup; practice is up to
+  # 3 real demo orders a day on untested ideas, stopped after 2 practice losses; the free book
+  # is on paper only.
+  practice_per_day: 3
+  practice_stop_after_losses: 2
+  paper_book: true
 
 lab:
   # D-100: the nightly session is off. 122 rules, most of them random, found nothing that held on

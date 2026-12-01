@@ -177,6 +177,13 @@ class HeadTraderConfig(Frozen):
     # Found 2026-12-01: 7 trades on its reading of the chart, 2 won, nothing it used ever tested.
     require_tested_setup: bool = False
     setup_tests_per_day: int = Field(default=30, ge=0, le=200)
+    # 2026-12-02, the three books (owner: "Do All"). Practice: real demo orders on ideas that
+    # have not passed a test, this many a day at most (0 = none), stopped for the day after
+    # `practice_stop_after_losses` practice losses so the gateway's pause after 3 losses in a
+    # row is not used up by practice. Paper: free calls written down and not sent.
+    practice_per_day: int = Field(default=0, ge=0, le=10)
+    practice_stop_after_losses: int = Field(default=2, ge=1, le=10)
+    paper_book: bool = False
 
 
 class ChatConfig(Frozen):

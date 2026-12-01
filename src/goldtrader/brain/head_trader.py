@@ -29,6 +29,7 @@ from goldtrader.brain.floor import (
     queue_question,
     request_meeting,
 )
+from goldtrader.brain import paper
 from goldtrader.brain import setups as tester
 from goldtrader.brain.gates import GateInput, gate_entry
 from goldtrader.brain.setups import SetupSpec
@@ -55,7 +56,7 @@ TIMEFRAMES = (5, 15, 60, 240, 1440)
 
 PROMPT = register(
     "head_trader.system",
-    12,
+    13,
     "You are the Head trader of a gold (XAUUSD) trading desk on an Exness MT5 demo account. "
     "You decide. No rule hands you a signal: you look at the market yourself, form a view, and "
     "enter, exit, move a stop or wait on your own judgement. You answer for the result: every "
@@ -99,8 +100,19 @@ PROMPT = register(
     "other entry is refused. A pass is weak evidence: a few months of prices, and every extra "
     "setup you try makes a lucky pass likelier. So test ideas you can explain (why should "
     "buyers or sellers be trapped there?), change one thing at a time, do not tune numbers "
-    "until something passes, and retire a setup (retire_setup) that stops working live. When "
-    "no setup passes, waiting is right: say so, and use the look to test your next idea.\n"
+    "until something passes, and retire a setup (retire_setup) that stops working live. "
+    "Most testing is now done for you: a setup factory tries thousands of setups each night on "
+    "several years of prices and lists what passed in the wake message.\n"
+    "- You trade three books, and every entry says which one in `book`. PROVEN: a setup that "
+    "passed and holds now, named as setup_id; it has priority over everything else. PRACTICE: "
+    "a real demo order on an idea that has not passed a test, a few a day at most (the wake "
+    "message says how many are left); it stops for the day after two practice losses. Use it "
+    "for your best idea of the day, with a stop and a target you can defend, never to chase. "
+    "PAPER: a free call that is written down and followed on the price but not sent to the "
+    "broker; one open at a time. Use it for any idea you would take if nothing were at stake. "
+    "The three records are kept apart and shown to the owner every day. When no setup passes, "
+    "the proven book is closed: do not wait all day for it, use the other two as the wake "
+    "message allows.\n"
     "- A floor meeting is held each evening. The Coach scores every agent on the measured "
     "facts, you included, and what you decide there is shown to you at each wake under 'From "
     "the last floor meeting'. If something is going wrong and cannot wait for the evening, "
@@ -207,6 +219,9 @@ class HeadDecision(Strict):
     enter_below: float | None = Field(None, gt=0)
     # with an entry: the tested setup it is taken on (brain/setups.py)
     setup_id: int | None = Field(None, ge=1)
+    # with an entry: proven (needs setup_id), practice (a real demo order on an untested idea)
+    # or paper (written down, not sent)
+    book: Literal["proven", "practice", "paper"] | None = None
 
 
 def _check(out: HeadDecision) -> list[str]:
@@ -293,6 +308,7 @@ class HeadTrader:
         self._own_seen = 0
         self._pending: list[str] = []  # reasons waiting for a run that can take them
         self._cap_said_day = 0
+        self._paper_minute = 0
         self._arrays: Any = None  # the tester's readings of the frame, per run
         self._setup_bar = 0  # the newest candle the passing setups were checked on
         self._setup_woke: dict[int, int] = {}  # setup id -> when it last woke the trader
@@ -458,6 +474,7 @@ class HeadTrader:
             and str(s.session) == "OPEN"
             and not s.positions
             and not self._passing()
+            and not (self.hc.practice_per_day > 0 or self.hc.paper_book)
         ):
             today = self.c.execute(
                 "SELECT COUNT(*) FROM setups WHERE agent=? AND tested_ms >= ?",
@@ -609,6 +626,8 @@ class HeadTrader:
                 if left
                 else ": you cannot enter, and today's tests are used up. Wait."
             )
+            if self.hc.practice_per_day > 0 or self.hc.paper_book:
+                job = ": the proven book is closed. The books below say what you may still do."
             lines.append("- none passes yet" + (job if must else ""))
         failed = self.c.execute(
             "SELECT id, name, spec_json, result_json FROM setups WHERE agent=? AND passes=0 "
@@ -683,11 +702,102 @@ class HeadTrader:
         ).rowcount
         return {"status": "ok" if n else "refused", "error": None if n else "no such setup"}
 
+    # ------------------------------------------------------------------ the three books
+    def _book_of(self, d: HeadDecision) -> str | None:
+        """Which book an entry belongs to. A named setup is always the proven book."""
+        if d.setup_id is not None or d.book == "proven":
+            return "proven"
+        if d.book == "paper":
+            return "paper"
+        if self.hc.practice_per_day > 0:
+            return "practice"
+        return "proven" if self.hc.require_tested_setup else None
+
+    def _practice_today(self, now: int) -> tuple[int, int]:
+        """Practice entries that reached the broker today, and practice trades lost today."""
+        day = day_start_ms(now)
+        entered = self.c.execute(
+            "SELECT COUNT(*) FROM proposals WHERE bot=? AND action='enter' AND book='practice' "
+            "AND created_ms >= ? AND gate_reason='executed'",
+            (AGENT, day),
+        ).fetchone()[0]
+        lost = self.c.execute(
+            "SELECT COUNT(*) FROM trades t JOIN proposals p ON p.proposal_id = t.proposal_id "
+            "WHERE p.bot=? AND p.book='practice' AND t.exit_ms >= ? AND t.net_pnl < 0",
+            (AGENT, day),
+        ).fetchone()[0]
+        return int(entered), int(lost)
+
+    def _practice_refusal(self, now: int) -> str | None:
+        entered, lost = self._practice_today(now)
+        if lost >= int(self.hc.practice_stop_after_losses):
+            return f"practice_stopped_after_{lost}_losses_today"
+        if entered >= int(self.hc.practice_per_day):
+            return f"practice_cap_of_{int(self.hc.practice_per_day)}_a_day_reached"
+        return None
+
+    def _paper_tick(self, now: int) -> None:
+        """Once a minute: close the paper trades whose stop, target or time has come."""
+        if not self.hc.paper_book or now // 60_000 == self._paper_minute:
+            return
+        self._paper_minute = now // 60_000
+        try:
+            for t in paper.resolve(self.c, self.cfg.account.symbol, now):
+                self.say(
+                    "note",
+                    f"Paper trade #{t['id']} ({t['side']}) closed at its {t['reason']}: "
+                    f"{t['r']:+.2f} R",
+                )
+        except Exception:  # noqa: BLE001 - the free book must never stop the desk
+            log.exception("paper book: resolve failed")
+
+    def _book_lines(self, now: int) -> str:
+        if not (self.hc.practice_per_day > 0 or self.hc.paper_book):
+            return ""
+        lines = ["The three books (say which one in `book` when you enter):"]
+        n = len(self._passing())
+        lines.append(
+            f"- proven: {n} setup{'s' if n != 1 else ''} pass"
+            + ("; enter with setup_id when one HOLDS NOW" if n else ": closed until one passes")
+        )
+        if self.hc.practice_per_day > 0:
+            entered, lost = self._practice_today(now)
+            why = self._practice_refusal(now)
+            left = max(0, int(self.hc.practice_per_day) - entered)
+            lines.append(
+                f"- practice: {entered} taken today, {lost} lost; "
+                + (
+                    "closed for today"
+                    if why
+                    else f"{left} left today (a real demo order, your stop and target)"
+                )
+            )
+        if self.hc.paper_book:
+            rec = paper.record(self.c, AGENT)
+            open_now = self.c.execute(
+                "SELECT id, side, entry, stop, target FROM paper_trades WHERE agent=? "
+                "AND closed_ms IS NULL",
+                (AGENT,),
+            ).fetchone()
+            state = (
+                f"open now: #{open_now[0]} {open_now[1]} from {open_now[2]:.2f}, stop "
+                f"{open_now[3]:.2f}, target {open_now[4]:.2f}"
+                if open_now
+                else "none open: a paper entry is free and costs nothing"
+            )
+            lines.append(
+                f"- paper: {state}. Record: {rec['trades']} closed, {rec['won']} won, "
+                f"{rec['total_r']:+.2f} R"
+            )
+        return "\n".join(lines) + "\n\n"
+
     def _on_setup(self, d: HeadDecision, state: GatewayState) -> tuple[HeadDecision, str | None]:
         """An entry on a tested setup: it must have passed, be for that side and hold now, and
         the stop and target are the setup's, so the trade is the one that was tested."""
         must = bool(self.hc.require_tested_setup)
-        if d.action != "enter" or (d.setup_id is None and not must):
+        if d.action != "enter" or self._book_of(d) in ("practice", "paper"):
+            return d, None
+        if d.setup_id is None and not must:
             return d, None
         if d.setup_id is None:
             return d, "no_tested_setup_named"
@@ -748,6 +858,7 @@ class HeadTrader:
 
     def step(self, state: GatewayState | None) -> str | None:
         """Called every couple of seconds by the brain. Returns the outcome of a run, if one ran."""
+        self._paper_tick(self.clock_ms())
         if state is None or state.kill_switch or state.paused:
             return None
         why = self.due(state)
@@ -823,7 +934,8 @@ class HeadTrader:
             return
         if str(state.session) != "OPEN" or state.bid is None or state.ask is None:
             return
-        if self.hc.require_tested_setup and not self._passing():
+        no_book = not (self.hc.practice_per_day > 0 or self.hc.paper_book)
+        if self.hc.require_tested_setup and no_book and not self._passing():
             # no setup passes, so no level can become a trade: an alarm would only burn a look
             self.c.execute(
                 "UPDATE agent_alarms SET status='cancelled' WHERE agent=? AND status='active' "
@@ -950,7 +1062,12 @@ class HeadTrader:
         feats = self.features_fn(state)
         atr = feats.atr if feats is not None and feats.atr else None
         stop_atr = target_atr = None
+        book = self._book_of(d) if d.action == "enter" else None
         d, problem = self._on_setup(d, state)
+        if problem is None and book == "practice":
+            problem = self._practice_refusal(now)
+        if problem is None and book == "paper" and not self.hc.paper_book:
+            problem = "the_paper_book_is_off"
         if d.action == "enter" and problem is None:
             ref = state.ask if d.side == "long" else state.bid
             sign = 1 if d.side == "long" else -1
@@ -966,7 +1083,8 @@ class HeadTrader:
         self.c.execute(
             "INSERT OR REPLACE INTO proposals(proposal_id, created_ms, bot, bundle_id, action, side, "
             "stop_atr, target_atr, confidence, thesis, invalidation, agrees_with_signal, "
-            "inputs_hash, raw_json, gate_status, gate_reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "inputs_hash, raw_json, gate_status, gate_reason, book) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 pid,
                 now,
@@ -984,6 +1102,7 @@ class HeadTrader:
                 json.dumps({"final": d.model_dump(mode="json")}, sort_keys=True),
                 "proposed",
                 None,
+                book,
             ),
         )
         if d.action == "wait":
@@ -992,6 +1111,15 @@ class HeadTrader:
         if problem:
             self._proposal_status(pid, "gated", problem)
             return f"refused: {problem}"
+        if book == "paper":
+            ref = float(state.ask if d.side == "long" else state.bid)
+            tid, why = paper.open_trade(
+                self.c, AGENT, now, d.side, ref, d.stop_price, d.target_price, d.thesis
+            )
+            self._proposal_status(pid, "gated", "paper" if tid else why)
+            if tid is None:
+                return f"refused: {why}"
+            return f"paper {d.side} #{tid} written down at {ref:.2f} (not sent to the broker)"
         p = StrategyProposal(
             action=d.action,
             side=d.side,
@@ -1113,6 +1241,7 @@ class HeadTrader:
             f"Researcher's answers:\n{self._research_lines()}\n\n"
             f"Tested skills:\n{self._skill_lines()}\n\n"
             f"{self._setup_lines(now)}"
+            f"{self._book_lines(now)}"
             f"From the last floor meeting:\n{last_meeting_lines(self.c, AGENT)}\n\n"
             f"Your last decisions:\n" + "\n".join(decisions) + "\n\n"
             f"Your record: {json.dumps(self._record())}\n{self._record_lines()}\n\n"
@@ -1186,7 +1315,7 @@ class HeadTrader:
         entered, refused = self.c.execute(
             "SELECT COALESCE(SUM(COALESCE(gate_reason, 'executed') = 'executed'), 0), "
             "COALESCE(SUM(COALESCE(gate_reason, 'executed') != 'executed'), 0) FROM proposals "
-            "WHERE bot=? AND action='enter' AND created_ms >= ?",
+            "WHERE bot=? AND action='enter' AND created_ms >= ? AND COALESCE(book, '') != 'paper'",
             (AGENT, day),
         ).fetchone()
         results = [

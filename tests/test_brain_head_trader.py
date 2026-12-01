@@ -300,7 +300,7 @@ def test_it_can_ask_the_researcher_and_is_shown_the_answers_and_the_tested_skill
     told = fake.requests[0].messages[0]["content"]
     assert "Researcher's answers:\n- none yet" in told and "Tested skills:\n- none yet" in told
     assert (
-        "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 12
+        "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 13
     )
     # two waiting is the most; three in a day is the most
     assert head.ask_researcher({"question": "Does a London breakout work?"})["status"] == "asked"
@@ -477,7 +477,7 @@ def test_it_reads_buying_against_selling_and_is_told_how_active_it_has_been():
     assert lv["today_low"]["away_usd"] <= 0 <= lv["today_high"]["away_usd"]
     told = fake.requests[0].messages[0]["content"]
     assert "Your activity: 0 waits in a row, 0 entries today" in told
-    assert "get_pressure" in head.spec.system_prompt.text and head.spec.system_prompt.version == 12
+    assert "get_pressure" in head.spec.system_prompt.text and head.spec.system_prompt.version == 13
     said = [r[0] for r in conn.execute("SELECT text FROM agent_activity WHERE kind='look'")]
     assert said == ["Reading who is pushing: buyers or sellers"]
     fake.script("standard", [WAIT])
@@ -818,3 +818,118 @@ def test_a_wait_with_no_passing_setup_and_no_test_is_sent_back_once():
     assert conn.execute("SELECT COUNT(*) FROM setups").fetchone()[0] == 1
     asked = [m for m in fake.requests[-1].messages if "call test_setup now" in str(m["content"])]
     assert len(asked) == 1
+
+
+def _books_cfg(**extra):
+    return _cfg(
+        **{"require_tested_setup": True, "practice_per_day": 2, "paper_book": True, **extra}
+    )
+
+
+def test_a_practice_entry_is_a_real_order_capped_per_day_and_stopped_after_losses():
+    head, gw, fake, conn, _clock = _head(cfg=_books_cfg())
+    fake.script("standard", [{**LONG, "book": "practice"}])
+    head.run("test", state())
+    fake.script("standard", [LONG])  # no book named and no setup: it is practice too
+    head.run("test", state())
+    assert len(gw.intents) == 2
+    rows = conn.execute(
+        "SELECT book, gate_reason FROM proposals WHERE action='enter' ORDER BY rowid"
+    ).fetchall()
+    assert [tuple(r) for r in rows] == [("practice", "executed"), ("practice", "executed")]
+    fake.script("standard", [{**LONG, "book": "practice"}])
+    head.run("test", state())
+    assert len(gw.intents) == 2  # the third was not sent
+    last = conn.execute(
+        "SELECT gate_reason FROM proposals WHERE action='enter' ORDER BY rowid DESC LIMIT 1"
+    ).fetchone()[0]
+    assert last == "practice_cap_of_2_a_day_reached"
+    text = head._book_lines(NOW)
+    assert "practice: 2 taken today, 0 lost; closed for today" in text
+    assert "proven: 0 setups pass: closed until one passes" in text
+
+    # two practice losses close the practice book for the day, whatever the cap
+    head2, gw2, fake2, conn2, _c = _head(cfg=_books_cfg(practice_per_day=5))
+    for i in (1, 2):
+        conn2.execute(
+            "INSERT INTO proposals(proposal_id, created_ms, bot, action, raw_json, gate_status, "
+            "gate_reason, book) VALUES (?, ?, 'head_trader', 'enter', '{}', 'sent', 'executed', "
+            "'practice')",
+            (f"p{i}", NOW - 1000),
+        )
+        conn2.execute(
+            "INSERT INTO trades(trade_id, position_id, bundle_id, proposal_id, side, volume, "
+            "entry_ms, exit_ms, entry_price, exit_price, gross_pnl, spread_cost, slippage_cost, "
+            "commission, swap, net_pnl, r_multiple, exit_reason, risk_pct_of_equity) VALUES "
+            "(?, ?, 'head_trader', ?, 'long', 0.01, ?, ?, 4000, 3998, -2, 0.2, 0, 0, 0, -2, -1, "
+            "'sl', 0.1)",
+            (f"T{i}", i, f"p{i}", NOW - 900, NOW - 500),
+        )
+    fake2.script("standard", [{**LONG, "book": "practice"}])
+    head2.run("test", state())
+    assert gw2.intents == []
+    assert (
+        conn2.execute(
+            "SELECT gate_reason FROM proposals WHERE action='enter' ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()[0]
+        == "practice_stopped_after_2_losses_today"
+    )
+
+
+def test_a_paper_entry_is_written_down_not_sent_and_closed_on_the_stored_candles():
+    from goldtrader.brain import paper
+
+    head, gw, fake, conn, clock = _head(cfg=_books_cfg())
+    st = state()
+    fake.script("standard", [{**LONG, "book": "paper"}])
+    head.run("test", st)
+    assert gw.intents == []
+    row = conn.execute("SELECT side, entry, stop, target, closed_ms FROM paper_trades").fetchone()
+    assert (row[0], row[2], row[3], row[4]) == ("long", 3998.2, 4004.2, None)
+    assert row[1] == st.ask
+    assert conn.execute("SELECT book, gate_reason FROM proposals WHERE action='enter'").fetchone()[
+        :
+    ] == ("paper", "paper")
+    fake.script("standard", [{**LONG, "book": "paper"}])
+    head.run("test", st)  # one open at a time
+    assert conn.execute("SELECT COUNT(*) FROM paper_trades").fetchone()[0] == 1
+    assert "paper: open now: #1 long" in head._book_lines(NOW)
+    # a paper entry is not counted as an order that was refused
+    assert "refused" not in head._activity_line(NOW)
+
+    # the next candles: the first holds, the second trades through the stop
+    t0 = NOW // 1000 // 60 * 60 + 60
+    for i, (hi, lo) in enumerate(((4001.0, 3999.5), (4000.0, 3997.0))):
+        conn.execute(
+            "INSERT OR REPLACE INTO bars(symbol, seconds, time_s, bid_open, bid_high, bid_low, "
+            "bid_close, ask_open, ask_high, ask_low, ask_close, ticks, source) VALUES "
+            "('XAUUSDm', 60, ?, 4000, ?, ?, 4000, 4000.2, ?, ?, 4000.2, 50, 'synthetic')",
+            (t0 + 60 * i, hi, lo, hi + 0.2, lo + 0.2),
+        )
+    assert paper.resolve(conn, "XAUUSDm", (t0 + 60) * 1000) == []  # the stop candle is not closed
+    clock["t"] = (t0 + 180) * 1000
+    head.step(None)  # the minute tick runs even with no gateway state
+    done = conn.execute("SELECT r, exit_reason, exit_price FROM paper_trades").fetchone()
+    assert tuple(done) == (-1.0, "stop", 3998.2)
+    assert paper.record(conn, "head_trader") == {"trades": 1, "won": 0, "total_r": -1.0}
+    said = [r[0] for r in conn.execute("SELECT text FROM agent_activity WHERE kind='note'")]
+    assert any("Paper trade #1 (long) closed at its stop: -1.00 R" in s for s in said)
+
+
+def test_with_books_on_the_wake_message_offers_them_and_a_proven_entry_still_needs_a_setup():
+    head, gw, fake, conn, _clock = _head(cfg=_books_cfg())
+    fake.script("standard", [WAIT])
+    assert head.step(state()) == "wait"
+    text = str(fake.requests[-1].messages[0]["content"])
+    assert "The three books" in text and "practice: 0 taken today, 0 lost; 2 left today" in text
+    assert "the proven book is closed" in text
+    assert not [m for m in fake.requests[-1].messages if "call test_setup now" in str(m["content"])]
+    fake.script("standard", [{**LONG, "book": "proven"}])
+    head.run("test", state())
+    assert gw.intents == []
+    assert (
+        conn.execute(
+            "SELECT gate_reason FROM proposals WHERE action='enter' ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()[0]
+        == "no_tested_setup_named"
+    )
