@@ -96,6 +96,9 @@ Stop-ScheduledTask -TaskName goldtrader-brain; Get-CimInstance Win32_Process | W
   `company_settings`, `ceo_decisions`, `owner_asks`, `alerts`, `heartbeats`.
 - `state/research_history.sqlite`: 1-minute gold, 2024 to now (the factory's search years).
 - `state/research_history_old.sqlite`: 2021 onward; only 2021–2023 is used, as the unseen years.
+- `state/research_history_2009.sqlite`: 2009–2020 from histdata.com (zips in
+  `state/histdata_xauusd`, `goldctl import-histdata`). Another provider's bid prices with an
+  assumed spread: a second unseen test only, never searched.
 - `docs/DECISIONS.md`: every design decision with its reason.
 
 ## 7. The daily routine of the CEO
@@ -109,7 +112,8 @@ Stop-ScheduledTask -TaskName goldtrader-brain; Get-CimInstance Win32_Process | W
 ## 8. Open problems (2026-12-02)
 
 - No setup passes yet. The verdict date is 2026-12-16.
-- Older prices: HistData lists XAU/USD 1-minute bars for 2009 onward, bid prices only, in fixed
-  EST. Using them needs the owner's go-ahead for the download and a fixed-spread assumption.
+- The owner's five trading guides (Drive folder "Trading training") were tested as written
+  (`research/guides.py`, D-104): four lose or show nothing; only the 10:00 New York shake-out is
+  positive in all three histories, and too weakly to count as proven. It is not traded as proven.
 - The Head trader spends its line fast; watch that 1.00 USD covers a trading day.
 - Commits since 2026-11-30 are local and not pushed.
