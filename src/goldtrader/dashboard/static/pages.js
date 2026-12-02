@@ -670,7 +670,7 @@ function drawControls(list) {
 
 /* ====================================================================== Company page */
 const CO = {built: false};
-const BOOKN = {proven: "Proven: tested setups", practice: "Practice: untested ideas", paper: "Free: paper only", other: "Other: by hand or old rules"};
+const BOOKN = {proven: "Proven: tested setups", practice: "Practice: untested ideas", paper: "Free: paper only", guide: "New York 10:00 guide: paper only", other: "Other: by hand or old rules"};
 function coTable(heads) { const t = el("table"), h = el("tr"); for (const c of heads) h.appendChild(el("th", null, c)); t.appendChild(h); return t; }
 function coRow(t, cells) { const r = el("tr"); for (const c of cells) { if (c instanceof Node) { const td = el("td"); td.appendChild(c); r.appendChild(td); } else r.appendChild(el("td", c && c.cls ? c.cls : null, c && c.cls ? c.v : c)); } t.appendChild(r); return r; }
 function buildCompany() {
@@ -693,8 +693,8 @@ function drawCompany(d) {
   else {
     if (t.ceo_note) bk.appendChild(el("div", "lead", "CEO: " + t.ceo_note));
     const tb = coTable(["Book", "Trades", "Won", "Result USD", "Result R"]);
-    for (const k of ["proven", "practice", "paper", "other"]) { const b = t.books[k]; if (k === "other" && !b.trades) continue;
-      coRow(tb, [BOOKN[k], {cls: "num", v: String(b.trades)}, {cls: "num", v: String(b.won)}, {cls: "num " + (b.net_usd > 0 ? "up" : b.net_usd < 0 ? "down" : "dim"), v: k === "paper" ? "–" : usd(b.net_usd)}, {cls: "num", v: usd(b.r)}]); }
+    for (const k of ["proven", "practice", "paper", "guide", "other"]) { const b = t.books[k]; if (!b || (k === "other" && !b.trades)) continue;
+      coRow(tb, [BOOKN[k], {cls: "num", v: String(b.trades)}, {cls: "num", v: String(b.won)}, {cls: "num " + (b.net_usd > 0 ? "up" : b.net_usd < 0 ? "down" : "dim"), v: k === "paper" || k === "guide" ? "–" : usd(b.net_usd)}, {cls: "num", v: usd(b.r)}]); }
     bk.appendChild(tb);
     bk.appendChild(el("div", "dim small", "Statement for " + t.day + " UTC" + (t.final ? "" : ", day still running") + ". Head trader looks: " + t.looks + ". Setups tested today: " + t.research.tested_day + ", passing now: " + t.research.passing + "."));
     const c = t.costs, ct = coTable(["Role", "Spent USD", "Line USD", ""]);

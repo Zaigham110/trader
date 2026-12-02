@@ -28,11 +28,12 @@ ROLES: tuple[tuple[str, str, str], ...] = (
     ("research", "News desk", "Reads the news feeds"),
     ("chat", "Assistant", "Answers the owner's questions"),
 )
-BOOKS = ("proven", "practice", "paper", "other")
+BOOKS = ("proven", "practice", "paper", "guide", "other")
 BOOK_NAMES = {
     "proven": "Proven (tested setups, demo account)",
     "practice": "Practice (untested ideas, demo account)",
     "paper": "Free (paper only)",
+    "guide": "New York 10:00 guide (paper only)",
     "other": "Other (placed by hand or by old rules)",
 }
 
@@ -111,10 +112,11 @@ def _books(conn: sqlite3.Connection, start: int, end: int) -> dict[str, dict[str
         b["net_usd"] += float(net or 0.0)
         b["r"] += float(r or 0.0)
     if _has(conn, "paper_trades"):
-        for (r,) in conn.execute(
-            "SELECT r FROM paper_trades WHERE closed_ms >= ? AND closed_ms < ?", (start, end)
+        for agent, r in conn.execute(
+            "SELECT agent, r FROM paper_trades WHERE closed_ms >= ? AND closed_ms < ?",
+            (start, end),
         ):
-            b = out["paper"]
+            b = out["guide" if agent == "guide_ny10" else "paper"]
             b["trades"] += 1
             b["won"] += 1 if (r or 0.0) > 0 else 0
             b["r"] += float(r or 0.0)
@@ -267,7 +269,7 @@ def text(rep: dict[str, Any]) -> str:
             continue
         if not b["trades"]:
             out.append(f"- {BOOK_NAMES[key]}: no trades")
-        elif key == "paper":
+        elif key in ("paper", "guide"):
             out.append(
                 f"- {BOOK_NAMES[key]}: {b['trades']} trades, {b['won']} won, {b['r']:+.2f} R"
             )

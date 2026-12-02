@@ -303,6 +303,9 @@ class BrainService:
             # the setup factory: thousands of setups tested by code each evening, in a process
             # of its own, done before the meeting and the daily report
             self.scheduler.add(Job("setup_factory", self._factory_job, daily_at_utc="21:00"))
+        if self.head.enabled and self.cfg.head_trader.paper_book:
+            # the owner's 10:00 New York guide, followed on paper only (D-105)
+            self.scheduler.add(Job("guide_ny10", self._guide_job, every_seconds=60))
         self.scheduler.add(Job("learning_loop", self._learning_loop_job, every_seconds=300))
         self.scheduler.add(Job("shadow", self._shadow_job, every_seconds=60))
         self.scheduler.add(Job("review", self._review_job, every_seconds=60))
@@ -485,6 +488,21 @@ class BrainService:
         veto.store(
             self.repo.c, veto.REPORT_NAME, veto.build(self.repo.c, self.cfg, self.strat, now), now
         )
+
+    def _guide_job(self) -> None:
+        """The 10:00 New York guide on paper: no order, no AI call."""
+        from goldtrader.brain import guide_ny10
+
+        now = self.clock_ms()
+        try:
+            said = guide_ny10.tick(self.repo.c, self.cfg.account.symbol, now)
+            if said:
+                self.repo.c.execute(
+                    "INSERT INTO agent_activity(at_ms, agent, kind, text) VALUES (?,?,?,?)",
+                    (now, "researcher", "note", said),
+                )
+        except Exception:  # noqa: BLE001 - a paper record must never stop the loop
+            log.exception("guide_ny10 failed")
 
     def _golive_job(self) -> None:
         """The go-live checklist for the dashboard's Risk & health page (D-083); the dashboard

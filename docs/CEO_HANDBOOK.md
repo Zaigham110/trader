@@ -115,5 +115,7 @@ Stop-ScheduledTask -TaskName goldtrader-brain; Get-CimInstance Win32_Process | W
 - The owner's five trading guides (Drive folder "Trading training") were tested as written
   (`research/guides.py`, D-104): four lose or show nothing; only the 10:00 New York shake-out is
   positive in all three histories, and too weakly to count as proven. It is not traded as proven.
+  Since 2026-12-02 it is followed on paper every day (`brain/guide_ny10.py`, D-105), its own
+  line in the report.
 - The Head trader spends its line fast; watch that 1.00 USD covers a trading day.
 - Commits since 2026-11-30 are local and not pushed.

@@ -6,6 +6,7 @@ from datetime import date
 from types import SimpleNamespace as NS
 
 import numpy as np
+import pytest
 
 from goldtrader.research import guides
 
@@ -36,3 +37,39 @@ def test_ten_in_new_york_follows_us_summer_time():
     assert guides.ny_ten_utc(date(2026, 7, 15)) % 86400 == 14 * 3600
     assert guides.ny_ten_utc(date(2026, 3, 8)) % 86400 == 14 * 3600  # the second Sunday of March
     assert guides.ny_ten_utc(date(2026, 11, 1)) % 86400 == 15 * 3600  # the first Sunday of November
+
+
+def test_the_live_guide_job_writes_one_paper_trade_from_the_tested_rule(monkeypatch):
+    import sqlite3
+    from datetime import UTC, datetime
+
+    from goldtrader.brain import guide_ny10
+    from goldtrader.db import migrate
+
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    migrate(conn)
+    t10 = guides.ny_ten_utc(date(2026, 12, 2))
+    start = t10 - 4 * 86400
+    n = (t10 + 3600 - start) // 60
+    rng = np.random.default_rng(1)
+    px = 4000 + np.cumsum(rng.normal(0, 0.3, n))
+    for k in range(n):
+        o, c = (px[k - 1] if k else px[0]), px[k]
+        h, lo = max(o, c) + 0.2, min(o, c) - 0.2
+        conn.execute(
+            "INSERT INTO bars VALUES ('XAUUSDm',60,?,?,?,?,?,?,?,?,?,5,'synthetic')",
+            (start + k * 60, o, h, lo, c, o + 0.2, h + 0.2, lo + 0.2, c + 0.2),
+        )
+    now_ms = (start + n * 60) * 1000
+    assert guide_ny10.tick(conn, "XAUUSDm", (t10 - 600) * 1000) is None  # before 10:00: nothing
+    # the rule itself is tested on the histories; here: whatever it says is what gets written
+    last = n - 1
+    monkeypatch.setattr(guides, "ny10", lambda f: [(last, 1, float(px[last]) - 5.0)])
+    said = guide_ny10.tick(conn, "XAUUSDm", now_ms)
+    assert said and "paper trade #1: long" in said
+    side, entry, stop, target = conn.execute(
+        "SELECT side, entry, stop, target FROM paper_trades WHERE agent='guide_ny10'"
+    ).fetchone()
+    assert side == "long" and target - entry == pytest.approx(2 * (entry - stop))
+    assert guide_ny10.tick(conn, "XAUUSDm", now_ms + 60_000) is None  # one a day
+    assert datetime.fromtimestamp(t10, UTC).hour == 15
