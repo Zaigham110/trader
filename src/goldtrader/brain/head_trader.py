@@ -252,7 +252,13 @@ def tester_schema() -> dict[str, Any]:
     """The tool input for test_setup: the setup's own fields, only name, side, stop and target
     required."""
     js = SetupSpec.model_json_schema()
-    props = {k: {x: y for x, y in v.items() if x != "title"} for k, v in js["properties"].items()}
+    # Without the factory's newer fields: with them the strict tool grew past what the AI service
+    # compiles ("compiled grammar is too large"), and every look of 2026-12-02 failed on it.
+    props = {
+        k: {x: y for x, y in v.items() if x != "title"}
+        for k, v in js["properties"].items()
+        if k not in tester.NEW_DEFAULTS
+    }
     return {
         "type": "object",
         "properties": props,
@@ -308,6 +314,7 @@ class HeadTrader:
         self._own_seen = 0
         self._pending: list[str] = []  # reasons waiting for a run that can take them
         self._cap_said_day = 0
+        self._fail_said = 0
         self._paper_minute = 0
         self._arrays: Any = None  # the tester's readings of the frame, per run
         self._setup_bar = 0  # the newest candle the passing setups were checked on
@@ -426,7 +433,8 @@ class HeadTrader:
         reasons = self._pending + reasons
         self._pending = []
         runs = self.c.execute(
-            "SELECT COUNT(*) FROM agent_runs WHERE agent=? AND started_ms >= ?",
+            "SELECT COUNT(*) FROM agent_runs WHERE agent=? AND started_ms >= ? "
+            "AND status != 'breaker_open'",
             (AGENT, day_start_ms(now)),
         ).fetchone()[0]
         if runs >= self.hc.max_runs_per_day:
@@ -840,7 +848,8 @@ class HeadTrader:
     def _looks_line(self, now: int) -> str:
         """How many looks are left today, so it spaces its levels and its sleeps to last the day."""
         used = self.c.execute(
-            "SELECT COUNT(*) FROM agent_runs WHERE agent=? AND started_ms >= ?",
+            "SELECT COUNT(*) FROM agent_runs WHERE agent=? AND started_ms >= ? "
+            "AND status != 'breaker_open'",
             (AGENT, day_start_ms(now)),
         ).fetchone()[0]
         left = max(0, int(self.hc.max_runs_per_day) - used)
@@ -897,6 +906,20 @@ class HeadTrader:
             if run.status in ("timeout", "error", "invalid"):
                 # soon, not in half an hour: the breaker stops this after three failures
                 self.next_check_ms = now + self.hc.min_gap_s * 1000
+            if run.status in ("error", "breaker_open") and now - self._fail_said > 3_600_000:
+                # 2026-12-02: every look failed for 18 hours and nothing told anyone
+                self._fail_said = now
+                try:
+                    self.repo.alert(
+                        "warning",
+                        "head_trader_failed",
+                        f"The Head trader's look did not run ({run.status}): "
+                        f"{str(run.failure_reason)[:300]}. The desk is not trading until this "
+                        "is fixed.",
+                        {"status": run.status},
+                    )
+                except Exception:  # noqa: BLE001 - an alert must never stop the desk
+                    log.exception("head trader: failure alert not written")
             self.say(
                 "sleep",
                 f"The run did not finish ({run.status}). It will look again",
