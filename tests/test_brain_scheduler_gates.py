@@ -141,7 +141,7 @@ def test_the_running_job_is_named_and_a_slow_job_is_reported():
     s.add(Job("quick", lambda: during.append(s.running()), every_seconds=1))
 
     def boom() -> None:
-        _time.sleep(0.01)
+        _time.sleep(0.06)  # the Windows clock steps by about 0.016 s
         raise RuntimeError("x")
 
     s.add(Job("bad", boom, every_seconds=1))
