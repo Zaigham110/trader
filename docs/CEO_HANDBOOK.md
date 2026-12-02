@@ -118,4 +118,10 @@ Stop-ScheduledTask -TaskName goldtrader-brain; Get-CimInstance Win32_Process | W
   Since 2026-12-02 it is followed on paper every day (`brain/guide_ny10.py`, D-105), its own
   line in the report.
 - The Head trader spends its line fast; watch that 1.00 USD covers a trading day.
+- 2026-12-02: every Head trader look failed from 00:11 to 18:39 UTC. The strict `test_setup`
+  tool had grown with the factory's new setup fields and the AI service refused it ("compiled
+  grammar is too large"). Lesson: after any change to a schema an agent sends, watch that agent's
+  next real look before calling the change live; the tests use a fake provider and cannot see
+  this. A failed look now raises the alert `head_trader_failed`. To clear a breaker after the
+  cause is fixed: stop the brain, delete the agent's row in `breaker_state`, start the brain.
 - Commits since 2026-11-30 are local and not pushed.
