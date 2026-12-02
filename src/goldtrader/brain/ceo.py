@@ -141,7 +141,9 @@ def messages(conn: sqlite3.Connection, cfg: Any, now_ms: int) -> list[dict[str, 
         f"Practice cap now: {practice_cap(conn, cfg)} a day (maximum "
         f"{int(cfg.head_trader.practice_per_day)}).\n"
         f"Factory focus now: {json.dumps(company.setting(conn, 'factory_focus', None))}\n"
-        f"Factory last night: {json.dumps(company.setting(conn, 'factory_last', None))}\n\n"
+        f"Factory last night: {json.dumps(company.setting(conn, 'factory_last', None))}\n"
+        "The Researcher's plan for half of tonight's search: "
+        f"{json.dumps(company.setting(conn, 'factory_plan', None))}\n\n"
         "Targets:\n"
         + (
             "\n".join(f"- by {t.get('by')}: {t.get('text')} [{t.get('status')}]" for t in targets)

@@ -197,6 +197,9 @@ def _research(conn: sqlite3.Connection, start: int, end: int) -> dict[str, Any]:
             best = (float(res["mean_r"]), str(name), int(res["n"]))
     if best is not None:
         out["best"] = {"name": best[1], "mean_r": round(best[0], 3), "trades": best[2]}
+    plan = setting(conn, "factory_plan", None)
+    if isinstance(plan, dict):
+        out["plan"] = plan
     factory = setting(conn, "factory_last", None)
     if isinstance(factory, dict):
         out["factory"] = factory
@@ -303,6 +306,18 @@ def text(rep: dict[str, Any]) -> str:
         out.append(
             f"- Factory last night: {f.get('tested', 0)} tested, {f.get('passed', 0)} passed"
         )
+    p = res.get("plan")
+    if p:
+        where = "; ".join(
+            x
+            for x in (
+                f"prefer {', '.join(p['prefer'])}" if p.get("prefer") else "",
+                f"leave out {', '.join(p['avoid'])}" if p.get("avoid") else "",
+                f"{p['side']} only" if p.get("side") else "",
+            )
+            if x
+        )
+        out.append(f"- Researcher's plan for tonight: {where or 'search everywhere'}")
     out.append(f"- Head trader looks: {rep['looks']}")
     if rep["decisions"]:
         out += ["", "Decisions"]

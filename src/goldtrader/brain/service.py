@@ -303,6 +303,8 @@ class BrainService:
             # the setup factory: thousands of setups tested by code each evening, in a process
             # of its own, done before the meeting and the daily report
             self.scheduler.add(Job("setup_factory", self._factory_job, daily_at_utc="21:00"))
+            # the Researcher reads the factory's night and plans the next one (brain/direction.py)
+            self.scheduler.add(Job("direction", self._direction_job, every_seconds=300))
         if self.head.enabled and self.cfg.head_trader.paper_book:
             # the owner's 10:00 New York guide, followed on paper only (D-105)
             self.scheduler.add(Job("guide_ny10", self._guide_job, every_seconds=60))
@@ -546,6 +548,21 @@ class BrainService:
             ]
         )
         log.info("setup factory started")
+
+    def _direction_job(self) -> None:
+        """The Researcher's plan for the next factory night, once per finished night."""
+        from goldtrader.brain import direction
+
+        if self.provider_name != "anthropic":
+            return
+        try:
+            out = direction.run_nightly(
+                self.repo.c, self.cfg, self.head.provider, self.store, self.clock_ms()
+            )
+            if out not in ("already directed", "no factory night yet"):
+                log.info("research direction: %s", out)
+        except Exception:  # noqa: BLE001 - the Researcher must never stop the loop
+            log.exception("research direction failed")
 
     def _ceo_job(self) -> None:
         """The CEO agent's one run of the day (brain/ceo.py). It can move budget between roles,

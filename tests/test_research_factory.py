@@ -169,3 +169,44 @@ def test_a_setup_that_loses_on_the_old_years_does_not_pass():
     assert out["unseen_checked"] >= 1 and out["old_checked"] >= 1 and out["passed"] == 0
     assert conn.execute("SELECT COUNT(*) FROM setups WHERE passes=1").fetchone()[0] == 0
     assert any("failed on 2009 to 2020" in s for s in said)
+
+
+def test_a_plan_steers_half_of_the_search_and_every_condition_is_counted():
+    rng = random.Random(3)
+    plan = factory.clean_plan(
+        {"prefer": ["london", "nonsense"], "avoid": ["asia", "calm"], "side": "short", "x": 1}
+    )
+    assert plan == {"prefer": ["london"], "avoid": ["asia", "calm"], "side": "short"}
+    assert factory.clean_plan({"prefer": ["nonsense"]}) is None and factory.clean_plan(7) is None
+    for _ in range(200):
+        spec = factory.make(rng, plan=plan)
+        tags = factory.tags_of(spec)
+        assert spec.side == "short" and "london" in tags
+        assert "asia" not in tags and "calm" not in tags
+    # a setup's conditions are read from its fields, not from its name
+    spec = SetupSpec(name="xxx", side="long", stop_atr=2, target_r=1, move_60="up", vol_max=0.8)
+    assert factory.tags_of(spec) == ["60m up", "calm"]
+
+    conn = _db()
+    conn.execute(
+        "INSERT INTO company_settings(key, value_json, at_ms, by) VALUES (?,?,?,?)",
+        ("factory_plan", json.dumps({**plan, "reason": "r"}), 1, "researcher"),
+    )
+    out = factory.run(conn, _frame(40, 5, 0.0), None, tries=60, seed=1, now_ms=1_800_000_000_000)
+    assert out["plan"]["prefer"] == ["london"] and out["plan"]["side"] == "short"
+    assert out["plan"]["plan"]["setups"] + out["plan"]["free"]["setups"] > 0
+    stats = json.loads(
+        conn.execute(
+            "SELECT value_json FROM company_settings WHERE key='factory_stats'"
+        ).fetchone()[0]
+    )
+    counted = out["plan"]["plan"]["setups"] + out["plan"]["free"]["setups"]
+    assert stats["long"][0] + stats["short"][0] == counted
+    # a second night adds to the same table
+    factory.run(conn, _frame(40, 5, 0.0), None, tries=60, seed=2, now_ms=1_800_086_400_000)
+    again = json.loads(
+        conn.execute(
+            "SELECT value_json FROM company_settings WHERE key='factory_stats'"
+        ).fetchone()[0]
+    )
+    assert again["long"][0] + again["short"][0] >= counted

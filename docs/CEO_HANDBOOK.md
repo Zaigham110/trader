@@ -39,7 +39,7 @@ restarts a live instance unasked, and does not close MetaTrader 5 or the Claude 
 |---|---|---|
 | CEO + CFO | A Claude session on this PC. Changes code, sets targets, reports to the owner | – |
 | CEO agent | `brain/ceo.py`, once a day. Moves budget between roles, directs research, writes the CEO note. Cannot touch limits, orders or code | 0.10 |
-| Research | Setup factory (`research/factory.py`, code, free, 21:00 UTC) + Researcher (`brain/researcher.py`) | 0.50 |
+| Research | Setup factory (`research/factory.py`, code, free, 21:00 UTC) + Researcher: after each factory night it plans half of the next night's search (`brain/direction.py`, settings `factory_plan`, `factory_stats`), and answers questions (`brain/researcher.py`) | 0.50 |
 | Trading desk | Head trader (`brain/head_trader.py`): three books | 1.00 |
 | Review | Reviewer, Coach, floor meeting (`brain/meeting.py`, 22:30 UTC) | 0.03 + 0.20 |
 | News | News desk | 0.02 |
@@ -106,6 +106,8 @@ Stop-ScheduledTask -TaskName goldtrader-brain; Get-CimInstance Win32_Process | W
 1. Read the statement (`company-report`) and compare its totals with `llm_calls` and `trades`.
 2. Check each role spent under its line and did its job; move money or stand a role down if not.
 3. Read what the factory found. A pass is a licence to trade 0.01 lot on demo, not proof.
+   Read the Researcher's plan in the report and, in `factory_last`, whether its half of the
+   search did better than the free half. If it never does, the plan adds nothing: say so.
 4. Record decisions and anything that needs the owner's yes.
 5. Tell the owner the bad news first, with the next concrete step.
 

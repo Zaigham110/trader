@@ -88,6 +88,7 @@ head_trader:
   # 3 real demo orders a day on untested ideas, stopped after 2 practice losses; the free book
   # is on paper only.
   practice_per_day: 3
+  own_research_per_day: 0  # the Researcher directs the factory instead of testing by hand (brain/direction.py)
   practice_stop_after_losses: 2
   paper_book: true
 
