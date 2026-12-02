@@ -2106,12 +2106,32 @@ def lab_run(
     typer.echo(json.dumps(summary, indent=2, default=str))
 
 
+@app.command("import-histdata")
+def import_histdata(
+    folder: Path = typer.Option(Path("state/histdata_xauusd")),
+    out: Path = typer.Option(Path("state/research_history_2009.sqlite")),
+    config: Path = typer.Option(Path("config/demo.yaml")),
+) -> None:
+    """Read the histdata.com yearly zips (gold, 1-minute, bid) into their own history database,
+    the factory's second unseen test. Reads local files only."""
+    from goldtrader.research import histdata
+
+    done = histdata.import_folder(folder, out, _load(config).account.symbol)
+    for name, n in done.items():
+        typer.echo(f"{name}: {n} bars")
+    typer.echo(f"{sum(done.values())} bars in {out}")
+
+
 @app.command("setup-factory")
 def setup_factory(
     config: Path = typer.Option(Path("config/demo.yaml")),
     db: Path = typer.Option(Path("state/demo.sqlite")),
     history: Path = typer.Option(Path("state/research_history.sqlite")),
     unseen: Path = typer.Option(Path("state/research_history_old.sqlite")),
+    old: Path = typer.Option(
+        Path("state/research_history_2009.sqlite"),
+        help="2009 to 2020 from histdata.com (import-histdata); skipped when absent",
+    ),
     tries: int = typer.Option(3000, help="New setups to try in this session"),
     minutes: float = typer.Option(75.0, help="Stop trying new setups after this long"),
     seed: int | None = typer.Option(None, help="Default: today's date, so each night differs"),
@@ -2159,6 +2179,7 @@ def setup_factory(
         now_ms=now,
         budget_s=minutes * 60,
         say=say,
+        old_loader=(lambda: factory.load_frame(old, symbol, None, None)) if old.exists() else None,
     )
     best = out.get("best") or {}
     say(

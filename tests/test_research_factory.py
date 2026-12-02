@@ -8,6 +8,7 @@ import random
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from goldtrader.brain import setups as tester
 from goldtrader.brain.setups import SetupSpec
@@ -127,3 +128,44 @@ def test_generated_setups_are_valid_and_a_mutation_is_a_neighbour():
         wide["ask_close"] - wide["bid_close"],
         (plain["ask_close"] - plain["bid_close"]) * factory.STRESS,
     )
+
+
+def test_histdata_rows_are_utc_bars_with_an_assumed_spread_and_bad_lines_are_skipped():
+    import io
+
+    from goldtrader.research import histdata
+
+    text = io.StringIO(
+        "20090315 170000;929.6;930.0;929.0;929.5;0\n"
+        "garbage\n"
+        "20090315 170100;929.5;929.0;930.0;929.5;0\n"  # high under low: not a candle
+    )
+    got = list(histdata.rows(text, "XAUUSDm"))
+    assert len(got) == 1
+    sym, secs, t, bo, bh, bl, bc, ao, ah, al, ac, ticks, src = got[0]
+    assert (sym, secs, ticks, src) == ("XAUUSDm", 60, 0, "histdata_bid")
+    assert t == 1237154400  # 2009-03-15 22:00 UTC = 17:00 fixed EST
+    assert (bo, bh, bl, bc) == (929.6, 930.0, 929.0, 929.5)
+    assert ac - bc == pytest.approx(929.5 * histdata.SPREAD_FRAC) and ah - bh == ac - bc
+
+
+def test_a_setup_that_loses_on_the_old_years_does_not_pass():
+    conn = _db()
+    conn.execute(
+        "INSERT INTO company_settings(key, value_json, at_ms, by) VALUES ('factory_focus', ?, ?, 'x')",
+        (json.dumps({"side": "long", "hour_from": 7, "hour_to": 12}), NOW),
+    )
+    said: list[str] = []
+    out = factory.run(
+        conn,
+        _frame(50, 2, 0.06),
+        lambda: _frame(40, 3, 0.06),
+        tries=12,
+        seed=5,
+        now_ms=NOW,
+        say=said.append,
+        old_loader=lambda: _frame(40, 7, -0.06),  # the edge is the other way round there
+    )
+    assert out["unseen_checked"] >= 1 and out["old_checked"] >= 1 and out["passed"] == 0
+    assert conn.execute("SELECT COUNT(*) FROM setups WHERE passes=1").fetchone()[0] == 0
+    assert any("failed on 2009 to 2020" in s for s in said)

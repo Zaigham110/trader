@@ -229,6 +229,21 @@ def unseen_check(spec: SetupSpec, scorer: Scorer) -> dict[str, Any]:
     return out
 
 
+def old_check(spec: SetupSpec, scorer: Scorer) -> dict[str, Any]:
+    """The setup on the 2009 to 2020 prices of another provider (`research/histdata.py`): bid
+    prices with an assumed spread, so the bar is only that it did not lose there."""
+    where = tester.mask(spec, scorer.a)
+    rs = [r for _, r in tester.simulate(spec, scorer.a, where)]
+    out = {**_part(rs), "t": round(t_value(rs), 2)}
+    why = []
+    if out["n"] < UNSEEN_MIN_TRADES:
+        why.append(f"only {out['n']} trades")
+    elif out["mean_r"] <= 0:
+        why.append(f"lost ({out['mean_r']:+.3f} R)")
+    out["ok"], out["why_not"] = (not why), "; ".join(why)
+    return out
+
+
 # ----------------------------------------------------------------------------- generation
 def _conflict(fields: dict[str, Any], new: dict[str, Any]) -> bool:
     return any(k in fields for k in new)
@@ -320,6 +335,7 @@ def run(
     now_ms: int,
     budget_s: float | None = None,
     say: Callable[[str], None] | None = None,
+    old_loader: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
     """One session: re-check the setups that pass, try `tries` new ones on `search`, refine the
     best, show the best few to the unseen years, store what passed. Returns the summary that
@@ -423,6 +439,8 @@ def run(
 
     # 4. the unseen years, rationed
     passed: list[dict[str, Any]] = []
+    old_scorer2: Scorer | None = None  # 2009 to 2020, loaded only when a setup gets that far
+    old_missing = old_loader is None
     if finalists and unseen_loader is not None:
         old = unseen_loader()
         if old is None:
@@ -435,6 +453,26 @@ def run(
                 res = {**res, "unseen": u}
                 if not u["ok"]:
                     res["why_not"] = "failed on the unseen years 2021 to 2023: " + u["why_not"]
+                elif not old_missing:
+                    if old_scorer2 is None:
+                        frame = old_loader()  # type: ignore[misc]
+                        if frame is None:
+                            old_missing = True
+                            say(
+                                "The 2009 to 2020 prices could not be loaded: that test is skipped."
+                            )
+                        else:
+                            old_scorer2 = Scorer(tester.arrays(frame))
+                    if old_scorer2 is not None:
+                        o = old_check(spec, old_scorer2)
+                        summary["old_checked"] = summary.get("old_checked", 0) + 1
+                        res["old_years"] = o
+                        if not o["ok"]:
+                            u = {**u, "ok": False}
+                            res["why_not"] = (
+                                "passed 2021 to 2023 but failed on 2009 to 2020: " + o["why_not"]
+                            )
+                            say(f"'{spec.name}' passed 2021 to 2023 but {res['why_not']}")
                 sid = _save(conn, spec, res, u["ok"], now_ms)
                 if u["ok"]:
                     passed.append({"id": sid, "name": spec.name, "mean_r": res["mean_r"]})
