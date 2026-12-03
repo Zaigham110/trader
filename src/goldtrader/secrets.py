@@ -19,6 +19,8 @@ KNOWN = (
     "TELEGRAM_OWNER_CHAT_ID",
     "TELEGRAM_API_ID",  # signal reader (D-061): the owner's app id from my.telegram.org
     "TELEGRAM_API_HASH",
+    "EMAIL_ADDRESS",  # second way to reach the owner (notify/email.py)
+    "EMAIL_APP_PASSWORD",  # a Gmail app password, never the account password
     "GATEWAY_TOKEN",
     "ALLOW_LIVE",
     # the live instance's own copies (D-081); see `scoped`
@@ -108,6 +110,7 @@ def all_secret_values() -> list[str]:
             not in (
                 "TELEGRAM_OWNER_CHAT_ID",
                 "TELEGRAM_API_ID",
+                "EMAIL_ADDRESS",
             )
         ):
             out.append(v)

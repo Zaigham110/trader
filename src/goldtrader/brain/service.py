@@ -62,6 +62,7 @@ class BrainService:
         clock_ms: Callable[[], int] | None = None,
         cycle_every_s: int = 300,
         chat_updates=None,
+        alert_sender: TelegramSender | None = None,
         config_path=None,
         feed_fetch=None,
         cot_fetch=None,
@@ -148,11 +149,13 @@ class BrainService:
             signals_fn=self._channel_signals,
         )
         self.dispatcher = None
-        if sender is not None and owner_chat_id is not None:
+        # alerts may have a second route (email) that the chat does not use
+        out = alert_sender or sender
+        if out is not None and (owner_chat_id is not None or alert_sender is not None):
             self.dispatcher = AlertDispatcher(
                 repo.c,
-                sender,
-                owner_chat_id,
+                out,
+                owner_chat_id if owner_chat_id is not None else 0,
                 critical_kinds={"kill_switch", "stop_missing", "spec_critical_change"},
             )
         # feeds (D-038): news -> Research bot; calendar -> events table read by the gateway

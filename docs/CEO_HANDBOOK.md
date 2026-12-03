@@ -136,6 +136,11 @@ Stop-ScheduledTask -TaskName goldtrader-brain; Get-CimInstance Win32_Process | W
   text is selected) blocked every thread at its next log line, the watchdog included. Not
   proven: no log was kept. Since then `process/console.py` switches that mode off and logs go
   to `state/brain.log`, `state/gateway.log`, `state/signals.log`; the watchdog no longer
-  waits on the log. Still open: nobody alerts the owner when the brain stops, because the
-  brain sends the alerts. The signals process gets the fix at its next restart.
+  waits on the log. The signals process gets the fix at its next restart.
+- Telegram is blocked on the owner's internet line (found 2026-12-03; nothing delivered since
+  30 Nov). Alerts and the daily report go by email when Telegram fails (`notify/email.py`,
+  D-108); the gateway mails the owner when the brain is quiet for 10 minutes. Email works only
+  once the owner has stored `EMAIL_ADDRESS` and `EMAIL_APP_PASSWORD` (`goldctl secret-set`);
+  check with `goldctl email-test` and `goldctl doctor`. A report counts as arrived only when
+  `alerts.delivered_ms` is set, not when it was made. Nothing reaches the owner if the PC is off.
 - Commits since 2026-11-30 are local and not pushed.

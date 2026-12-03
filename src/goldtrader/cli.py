@@ -523,6 +523,7 @@ def gateway(
         stop = threading.Event()
         if minutes:
             threading.Timer(minutes * 60, stop.set).start()
+        _brain_watch(cfg, db, stop)
         dog = None
         if watchdog_s > 0:
             from goldtrader.process.watchdog import Watchdog
@@ -545,6 +546,48 @@ def gateway(
             finally:
                 if dog is not None:
                     dog.stop()  # a clean shutdown is not a stuck loop
+
+
+def _brain_watch(cfg: Config, db: Path, stop: object) -> None:
+    """In the gateway: tell the owner when the brain stops reporting (notify/email.py). The
+    brain sends every other alert, so it cannot report its own silence."""
+    from goldtrader.notify import email as _email
+    from goldtrader.notify.telegram import HttpTelegramSender
+    from goldtrader.secrets import get_secret
+
+    mail = _email.from_secrets(get_secret, cfg.account.environment)
+    chat_id = get_secret("TELEGRAM_OWNER_CHAT_ID", required=False)
+    tg_token = get_secret(_sname(cfg, "TELEGRAM_BOT_TOKEN"), required=False)
+    tg = HttpTelegramSender(tg_token) if chat_id and tg_token else None
+    out = _email.FallbackSender(tg, mail) if tg is not None and mail is not None else (mail or tg)
+    if out is None:
+        typer.echo("brain watch off: no email and no Telegram details stored", err=True)
+        return
+    _email.BrainWatch(out, int(chat_id) if chat_id else 0).start(str(db), stop)  # type: ignore[arg-type]
+    typer.echo("brain watch on")
+
+
+@app.command("email-test")
+def email_test() -> None:
+    """Send one test email to the owner's own address and say whether it left."""
+    from goldtrader.notify import email as _email
+    from goldtrader.notify.telegram import TelegramError
+    from goldtrader.secrets import get_secret
+
+    mail = _email.from_secrets(get_secret, "test")
+    if mail is None:
+        typer.echo(
+            "not set up: run `goldctl secret-set EMAIL_ADDRESS` and "
+            "`goldctl secret-set EMAIL_APP_PASSWORD --from-clipboard` first",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    try:
+        mail.send(0, "Test: the gold trader can reach you by email.\nNothing else to do.")
+    except TelegramError as e:
+        typer.echo(f"not sent: {e}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo("sent: check your inbox (and the spam folder the first time)")
 
 
 @app.command("brain")
@@ -620,19 +663,27 @@ def brain(
             chat_updates = HttpTelegramUpdates(
                 tg_token, transport=urllib_transport(tg_token, timeout_s=5.0)
             )
+        from goldtrader.notify import email as _email
+
+        mail = _email.from_secrets(get_secret, cfg.account.environment)
+        alert_sender = (
+            _email.FallbackSender(sender, mail) if sender is not None and mail is not None else mail
+        )
         svc = BrainService(
             cfg,
             repo,
             GatewayClient(gateway_url, token),
             model,  # type: ignore[arg-type]
             sender=sender,
+            alert_sender=alert_sender,
             owner_chat_id=int(chat_id) if chat_id else None,
             chat_updates=chat_updates,
             config_path=config,
         )
         typer.echo(
             f"brain up: strategy={svc.strat.id} gateway={gateway_url} alerts="
-            f"{'telegram' if sender else 'off'} chat={'on' if svc.chat else 'off'}"
+            f"{'+'.join(n for n, on in (('telegram', sender), ('email', mail)) if on) or 'off'} "
+            f"chat={'on' if svc.chat else 'off'}"
         )
         stop = threading.Event()
         if minutes:
