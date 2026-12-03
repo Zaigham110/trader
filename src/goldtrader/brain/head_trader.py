@@ -191,6 +191,8 @@ PROMPT = register(
 )
 
 
+# Tools kept out of the strict grammar (it has a size limit); their handlers check the input.
+LOOSE_TOOLS = frozenset({"hire_assistant", "ask_assistant"})
 LOOK_LIMITS = {
     "get_market": 2,
     "get_pressure": 2,
@@ -1723,7 +1725,10 @@ class HeadTrader:
                 self.call_meeting,
             ),
         ]
-        return [Tool(ToolSpec(n, d, schema), self._aloud(n, h)) for n, d, schema, h in specs]
+        return [
+            Tool(ToolSpec(n, d, schema, strict=n not in LOOSE_TOOLS), self._aloud(n, h))
+            for n, d, schema, h in specs
+        ]
 
     def _aloud(self, name: str, handler: Callable[[dict[str, Any]], Any]) -> Any:
         """The tool, with one line for the Trading floor page saying what is being done."""
@@ -1806,13 +1811,16 @@ class HeadTrader:
         if name == "hire_assistant":
             if not ok:
                 return "note", f"Wanted an assistant but was refused: {out.get('error')}"
-            return "note", f"Assistant '{out.get('name')}' ({out.get('status')}): {a['brief']}"
+            return (
+                "note",
+                f"Assistant '{out.get('name')}' ({out.get('status')}): {a.get('brief')}",
+            )
         if name == "ask_assistant":
             if not ok:
                 return "note", f"Asked an assistant but got nothing: {out.get('error')}"
             return (
                 "note",
-                f"Asked assistant '{out.get('name')}': {a['question']} -> {out.get('answer')}",
+                f"Asked assistant '{out.get('name')}': {a.get('question')} -> {out.get('answer')}",
             )
         if name == "retire_skill":
             return "note", f"Retired tested skill #{a['id']}"
@@ -2064,7 +2072,9 @@ class HeadTrader:
         return {"status": "cancelled" if cur.rowcount else "not_found"}
 
     def hire_assistant(self, a: dict[str, Any]) -> dict[str, Any]:
-        return assistants.hire(self.c, AGENT, a["name"], a["brief"], self.clock_ms())
+        return assistants.hire(
+            self.c, AGENT, str(a.get("name", "")), str(a.get("brief", "")), self.clock_ms()
+        )
 
     def ask_assistant(self, a: dict[str, Any]) -> dict[str, Any]:
         material: dict[str, Any] = {}
@@ -2083,8 +2093,8 @@ class HeadTrader:
             self.provider,
             self.store,
             AGENT,
-            a["name"],
-            a["question"],
+            str(a.get("name", "")),
+            str(a.get("question", "")),
             material,
             self.clock_ms(),
         )

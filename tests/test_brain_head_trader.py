@@ -966,3 +966,21 @@ def test_a_practice_order_whose_answer_was_lost_counts_and_a_dead_paper_trade_is
     assert why is None and paper.resolve(conn, "XAUUSDm", late + 60_000) == []
     done = paper.resolve(conn, "XAUUSDm", late + (paper.MAX_HOLD_MIN + 61) * 60_000)
     assert [(d["id"], d["r"], d["reason"]) for d in done] == [(tid, 0.0, "no_prices")]
+
+
+def test_the_strict_tool_set_stays_at_the_size_the_ai_service_accepts():
+    """The service compiles every strict tool into one grammar and refuses a request when it is
+    too large (2026-12-02: four new setup fields; 2026-12-03: two new tools). The fake provider
+    cannot see that, so the size that works live is pinned here. A new tool goes in LOOSE_TOOLS,
+    or something else comes out, and the next real look is watched."""
+    from goldtrader.brain.head_trader import LOOSE_TOOLS
+    from goldtrader.llm.anthropic_provider import tool_param
+
+    head, *_ = _head()
+    strict = [t.spec for t in head.spec.tools if t.spec.strict]
+    loose = {t.spec.name for t in head.spec.tools if not t.spec.strict}
+    assert loose == set(LOOSE_TOOLS) == {"hire_assistant", "ask_assistant"}
+    assert len(strict) == 15
+    assert sum(len(s.input_schema.get("properties", {})) for s in strict) == 36
+    assert "strict" not in tool_param(next(t.spec for t in head.spec.tools if not t.spec.strict))
+    assert tool_param(strict[0])["strict"] is True

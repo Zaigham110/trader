@@ -203,7 +203,13 @@ def strict_schema(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_param(spec: ToolSpec) -> dict[str, Any]:
-    """One `ToolSpec` as a strict Anthropic tool definition."""
+    """One `ToolSpec` as an Anthropic tool definition: strict unless the spec says otherwise."""
+    if not spec.strict:
+        return {
+            "name": spec.name,
+            "description": spec.description,
+            "input_schema": wire_schema(spec.input_schema),
+        }
     return {
         "name": spec.name,
         "description": spec.description,

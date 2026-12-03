@@ -44,6 +44,10 @@ class ToolSpec:
     name: str
     description: str
     input_schema: dict[str, Any]
+    # False: the schema is sent as guidance only and stays out of the compiled grammar, which
+    # has a size limit (2026-12-02 and 03: the Head trader's tools went over it twice). The
+    # handler of such a tool must check its own input.
+    strict: bool = True
 
 
 @dataclass(frozen=True)
