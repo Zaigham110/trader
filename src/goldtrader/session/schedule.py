@@ -60,6 +60,12 @@ def require_utc(dt: datetime, name: str = "dt_utc") -> datetime:
     return dt.astimezone(UTC)
 
 
+def parse_utc(text: str) -> datetime:
+    """'2026-12-24T18:00' (UTC) as an aware datetime."""
+    dt = datetime.fromisoformat(str(text).strip())
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
 def parse_hms(text: str) -> int:
     """Parse ``HH:MM`` or ``HH:MM:SS`` into seconds since midnight."""
     parts = text.strip().split(":")
@@ -115,7 +121,16 @@ class Schedule:
         sunday_close_only_start: str = SUNDAY_CLOSE_ONLY_START_WINTER,
         maintenance_start: str = MAINTENANCE_START_WINTER,
         maintenance_end: str = MAINTENANCE_END_WINTER,
+        closures: tuple[tuple[str, str], ...] = (),
     ) -> None:
+        # holiday closures (`session.closures`): closed from the first instant to the second,
+        # whatever the weekly schedule says
+        self.closures: list[tuple[datetime, datetime]] = sorted(
+            (parse_utc(a), parse_utc(b)) for a, b in closures
+        )
+        for a, b in self.closures:
+            if not a < b:
+                raise ValueError(f"session closure {a.isoformat()} must end after it starts")
         if dst_mode not in ("auto", "winter", "summer"):
             raise ValueError(f"dst_mode must be auto|winter|summer, got {dst_mode!r}")
         self.cfg = cfg
@@ -204,9 +219,18 @@ class Schedule:
 
     # -- public queries -----------------------------------------------------------------------
 
+    def in_closure(self, dt_utc: datetime) -> bool:
+        dt = require_utc(dt_utc)
+        return any(a <= dt < b for a, b in self.closures)
+
     def state_at(self, dt_utc: datetime) -> ScheduleState:
         """Schedule state at ``dt_utc`` (aware; naive raises ``ValueError``)."""
         dt = require_utc(dt_utc)
+        if self.in_closure(dt):
+            return ScheduleState.CLOSED
+        return self._weekly_state(dt)
+
+    def _weekly_state(self, dt: datetime) -> ScheduleState:
         sod = dt.hour * 3600 + dt.minute * 60 + dt.second
         segs = self._segments(dt.weekday(), self.is_dst(dt))
         return self._state_in(segs, sod)
@@ -214,7 +238,23 @@ class Schedule:
     def transitions(self, dt_utc: datetime, max_days: int = 9):
         """Yield ``(datetime, ScheduleState)`` for each state change strictly after ``dt_utc``."""
         dt = require_utc(dt_utc)
+        if not self.closures:
+            yield from self._weekly_transitions(dt, max_days)
+            return
+        # with holiday closures: every instant at which the weekly schedule or a closure may
+        # change the state, in order, each judged by `state_at`
+        end = self._midnight(dt) + timedelta(days=max_days)
+        times = {when for when, _ in self._weekly_transitions(dt, max_days)}
+        times |= {t for pair in self.closures for t in pair if dt < t < end}
         current = self.state_at(dt)
+        for when in sorted(times):
+            state = self.state_at(when)
+            if state != current:
+                current = state
+                yield when, state
+
+    def _weekly_transitions(self, dt: datetime, max_days: int):
+        current = self._weekly_state(dt)
         sod = dt.hour * 3600 + dt.minute * 60 + dt.second + dt.microsecond / 1e6
         day = self._midnight(dt)
         for i in range(max_days):

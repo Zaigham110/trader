@@ -1,6 +1,6 @@
 # ARCHITECTURE — components, data flow, deployment, failure handling
 
-Status: Phase 2 draft. Last updated: 2026-11-04. Implements PRD requirements R-001 to R-054.
+Status: sections 1 to 8 are the Phase 2 draft of 2026-11-04 (R-001 to R-054). Section 2.5, written 2026-12-03, describes the team that runs today and says which older parts are off.
 
 ## 1. Overview
 
@@ -73,6 +73,35 @@ Design rules carried from the research and the old platform:
 | `learning` | Trial ledger, backtester, offline gate (CPCV, PBO, DSR, haircut, permutation), promotion state machine, champion/challenger e-test, rollback. | partly (hypotheses) |
 | `telegram` | Alerts outbox with cursors; chat handler; confirm-button state machine; owner-only middleware; redaction. | yes (chat) |
 | `health` | Watches gateway heartbeat, LLM breaker states, budget; raises alerts. | no |
+
+### 2.5 The team that runs today (since 2026-12-02; D-098, D-102 to D-107)
+
+The signal cycle of section 3.1 (code signal, Strategy bot, Risk advisor) is **off** while
+`head_trader.enabled` is true. The weekly research on the top model, the nightly learning
+pipeline, the veto report and the daily brief are not scheduled. What runs:
+
+| Role | Code | What it does | AI cost a day (USD) |
+| --- | --- | --- | --- |
+| Owner | – | Approves money limits, risk limits, anything on a real account, downloads, pushes | – |
+| CEO and CFO | a Claude session, `docs/CEO_HANDBOOK.md` | Changes code, sets targets and budgets, reports to the owner | – |
+| CEO agent | `brain/ceo.py`, 22:45 UTC | Reads the daily statement; moves budget between roles, sets the practice cap and the factory focus, writes the CEO note. No tools | 0.10 |
+| Setup factory | `research/factory.py`, own process, 21:00 UTC | Tries about 3,000 setups a night on 2024 to now; survivors face a wider spread, then 2021 to 2023, then 2009 to 2020. Re-tests every passing setup, the Head trader's included. Code only | 0 |
+| Researcher | `brain/direction.py` after each factory night; `brain/researcher.py` for questions | Plans half of the next night's search from the per-condition table; answers questions on history | 0.50 |
+| Head trader | `brain/head_trader.py`, woken by clock, alarm or closed trade | Looks with tools and decides: wait, enter, exit, move a stop. Three books: proven (a setup that passed), practice (real demo order on an untested idea, capped), paper (not sent) | 1.00 |
+| Assistants | `brain/assistants.py` | Up to three per agent, each a name and a brief its owner wrote; one cheap call per question, no tools, paid from the owner's line | inside its owner's |
+| 10:00 New York guide | `brain/guide_ny10.py`, every minute in its window | The owner's guide as a fixed rule, on paper only, one trade a day. Code only | 0 |
+| Reviewer, Coach, floor meeting | `brain/meeting.py`, 22:30 UTC | Post-mortem per closed trade; the evening meeting scores each agent and sets the plan | 0.20 |
+| News desk | `feeds/*`, cheap model | Reads the feeds into structured events | 0.05 |
+| Owner's chat | `telegram` | Answers the owner from read-only tools | 0.15 |
+| Risk and operations | `gateway`, `brain/scheduler.py` | Every order limit; the hang guard (a job over 10 minutes restarts the brain); alerts | 0 |
+| Finance | `report/company.py`, 22:50 UTC | The daily statement: each book, AI cost per role against its line, research, decisions, asks | 0 |
+
+How a trade happens now: the Head trader returns a decision; `gate_entry` and the gateway apply
+the same limits as before (0.01 lot, one position, daily loss 2%, pause after 3 losses); a paper
+trade is only written to `paper_trades` and resolved from the stored candles. Budget lines are in
+`llm.agent_daily_usd`, enforced per role by `llm/budget.py`; the CEO agent may move them inside
+their sum. Market hours come from `session/schedule.py`: the weekly Exness schedule plus the
+holiday closures in `session.closures`.
 
 ### 2.3 Storage (SQLite, WAL; D-024)
 

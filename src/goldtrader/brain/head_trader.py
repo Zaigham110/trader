@@ -29,7 +29,7 @@ from goldtrader.brain.floor import (
     queue_question,
     request_meeting,
 )
-from goldtrader.brain import ceo, paper
+from goldtrader.brain import assistants, ceo, paper
 from goldtrader.brain import setups as tester
 from goldtrader.brain.gates import GateInput, gate_entry
 from goldtrader.brain.setups import SetupSpec
@@ -56,7 +56,7 @@ TIMEFRAMES = (5, 15, 60, 240, 1440)
 
 PROMPT = register(
     "head_trader.system",
-    13,
+    14,
     "You are the Head trader of a gold (XAUUSD) trading desk on an Exness MT5 demo account. "
     "You decide. No rule hands you a signal: you look at the market yourself, form a view, and "
     "enter, exit, move a stop or wait on your own judgement. You answer for the result: every "
@@ -117,6 +117,12 @@ PROMPT = register(
     "facts, you included, and what you decide there is shown to you at each wake under 'From "
     "the last floor meeting'. If something is going wrong and cannot wait for the evening, "
     "call one with call_meeting.\n"
+    "- You may create assistants of your own, up to three, with hire_assistant: a name and a "
+    "brief you write, for a job you want done the same way each time (for example: argue "
+    "against my plan; read the news for what moves gold today). ask_assistant puts one "
+    "question to one of them; it is shown the market readings and the news and answers in a "
+    "few sentences. It is cheap and it is only an opinion: you decide and you answer for it. "
+    "Ask when a second view would change what you do, not at every look.\n"
     "- This is a demo account and its purpose is to learn what works. The owner wants an "
     "active desk that takes small trades, not one that waits all day: on a normal day with the "
     "market open, aim for one to three trades. Small is fine: a stop of a few dollars and a "
@@ -191,6 +197,7 @@ LOOK_LIMITS = {
     "get_account": 2,
     "get_news": 1,
     "get_candles": 5,
+    "ask_assistant": 2,
 }
 _DECIDE_NOW = (
     "You have already read this in this look; it has not changed enough to matter. Do not call "
@@ -590,20 +597,9 @@ class HeadTrader:
         except Exception:  # noqa: BLE001
             a = None
         for sid, spec, res in passing:
-            # a pass goes stale: once a day it is run again on the newest prices
-            # (the factory re-checks its own each night, on the multi-year history)
+            # a pass goes stale: the factory runs every passing setup again each night
+            # (`research/factory.run`), so no look pays for that
             mine = res.get("_by") != FACTORY
-            if mine and a is not None and now - int(res.get("tested_ms") or 0) > 86_400_000:
-                res = {**tester.evaluate(spec, self._df(), a), "tested_ms": now}
-                self.c.execute(
-                    "UPDATE setups SET result_json=?, tested_ms=?, passes=? WHERE id=?",
-                    (json.dumps(res), now, int(bool(res["passes"])), sid),
-                )
-                if not res["passes"]:
-                    self.say(
-                        "note", f"Setup #{sid} '{spec.name}' no longer passes: {res['why_not']}"
-                    )
-                    continue
             n, total = self._setup_live(sid)
             if n >= 8 and total / n < -0.25:
                 self.c.execute("UPDATE setups SET status='failed_live' WHERE id=?", (sid,))
@@ -1269,6 +1265,7 @@ class HeadTrader:
             f"Your alarms:\n{self._alarm_lines()}\n\n"
             f"Your notes:\n{self._note_lines()}\n\n"
             f"Researcher's answers:\n{self._research_lines()}\n\n"
+            f"Your assistants:\n{assistants.lines(self.c, AGENT)}\n\n"
             f"Tested skills:\n{self._skill_lines()}\n\n"
             f"{self._setup_lines(now)}"
             f"{self._book_lines(now)}"
@@ -1695,6 +1692,30 @@ class HeadTrader:
                 self.retire_skill,
             ),
             (
+                "hire_assistant",
+                "Create an assistant of your own, or give one of the same name a new brief. "
+                "At most three; a fourth dismisses the one unused for longest.",
+                _obj(
+                    {
+                        "name": {"type": "string", "minLength": 3, "maxLength": 40},
+                        "brief": {"type": "string", "minLength": 20, "maxLength": 400},
+                    }
+                ),
+                self.hire_assistant,
+            ),
+            (
+                "ask_assistant",
+                "Put one question to one of your assistants. It sees the market readings and "
+                "the news and answers in a few sentences. An opinion, not a decision.",
+                _obj(
+                    {
+                        "name": {"type": "string", "minLength": 3, "maxLength": 40},
+                        "question": {"type": "string", "minLength": 10, "maxLength": 600},
+                    }
+                ),
+                self.ask_assistant,
+            ),
+            (
                 "call_meeting",
                 "Call a floor meeting now instead of waiting for the evening one: every desk "
                 "reports, the Coach scores, you decide. Say why. At most one in 12 hours.",
@@ -1782,6 +1803,17 @@ class HeadTrader:
             )
         if name == "retire_setup":
             return "note", f"Retired setup #{a['id']}"
+        if name == "hire_assistant":
+            if not ok:
+                return "note", f"Wanted an assistant but was refused: {out.get('error')}"
+            return "note", f"Assistant '{out.get('name')}' ({out.get('status')}): {a['brief']}"
+        if name == "ask_assistant":
+            if not ok:
+                return "note", f"Asked an assistant but got nothing: {out.get('error')}"
+            return (
+                "note",
+                f"Asked assistant '{out.get('name')}': {a['question']} -> {out.get('answer')}",
+            )
         if name == "retire_skill":
             return "note", f"Retired tested skill #{a['id']}"
         return "look", name
@@ -2030,6 +2062,32 @@ class HeadTrader:
             (int(a["id"]), AGENT),
         )
         return {"status": "cancelled" if cur.rowcount else "not_found"}
+
+    def hire_assistant(self, a: dict[str, Any]) -> dict[str, Any]:
+        return assistants.hire(self.c, AGENT, a["name"], a["brief"], self.clock_ms())
+
+    def ask_assistant(self, a: dict[str, Any]) -> dict[str, Any]:
+        material: dict[str, Any] = {}
+        for key, read in (
+            ("market", self.get_market),
+            ("pressure", self.get_pressure),
+            ("news", self.get_news),
+        ):
+            try:
+                material[key] = read({})
+            except Exception as e:  # noqa: BLE001 - it answers from what could be read
+                material[key] = f"not available: {e}"
+        return assistants.ask(
+            self.c,
+            self.cfg,
+            self.provider,
+            self.store,
+            AGENT,
+            a["name"],
+            a["question"],
+            material,
+            self.clock_ms(),
+        )
 
     def write_note(self, a: dict[str, Any]) -> dict[str, Any]:
         n = self.c.execute(

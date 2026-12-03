@@ -210,3 +210,19 @@ def test_a_plan_steers_half_of_the_search_and_every_condition_is_counted():
         ).fetchone()[0]
     )
     assert again["long"][0] + again["short"][0] >= counted
+
+
+def test_the_head_traders_own_pass_is_run_again_by_the_factory_each_night():
+    conn = _db()
+    spec = SetupSpec(name="mine", side="long", stop_atr=2, target_r=1, move_60="up")
+    conn.execute(
+        "INSERT INTO setups(created_ms, agent, name, spec_json, spec_key, result_json, tested_ms, "
+        "passes, status) VALUES (?,?,?,?,?,?,?,1,'active')",
+        (NOW, "head_trader", spec.name, spec.model_dump_json(), "k1", "{}", NOW),
+    )
+    said: list[str] = []
+    out = factory.run(conn, _frame(40, 9, 0.0), None, tries=5, seed=1, now_ms=NOW, say=said.append)
+    row = conn.execute("SELECT passes, tested_ms, result_json FROM setups WHERE spec_key='k1'")
+    passes, tested, body = row.fetchone()
+    assert passes == 0 and tested == NOW and "why_not" in json.loads(body)
+    assert out["dropped"] == 1 and any("'mine' no longer passes" in s for s in said)

@@ -300,7 +300,7 @@ def test_it_can_ask_the_researcher_and_is_shown_the_answers_and_the_tested_skill
     told = fake.requests[0].messages[0]["content"]
     assert "Researcher's answers:\n- none yet" in told and "Tested skills:\n- none yet" in told
     assert (
-        "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 13
+        "ask_researcher" in head.spec.system_prompt.text and head.spec.system_prompt.version == 14
     )
     # two waiting is the most; three in a day is the most
     assert head.ask_researcher({"question": "Does a London breakout work?"})["status"] == "asked"
@@ -477,7 +477,7 @@ def test_it_reads_buying_against_selling_and_is_told_how_active_it_has_been():
     assert lv["today_low"]["away_usd"] <= 0 <= lv["today_high"]["away_usd"]
     told = fake.requests[0].messages[0]["content"]
     assert "Your activity: 0 waits in a row, 0 entries today" in told
-    assert "get_pressure" in head.spec.system_prompt.text and head.spec.system_prompt.version == 13
+    assert "get_pressure" in head.spec.system_prompt.text and head.spec.system_prompt.version == 14
     said = [r[0] for r in conn.execute("SELECT text FROM agent_activity WHERE kind='look'")]
     assert said == ["Reading who is pushing: buyers or sellers"]
     fake.script("standard", [WAIT])

@@ -30,6 +30,8 @@ def month_start_ms(now_ms: int) -> int:
 # is its own role under its own name.
 GROUPS: dict[str, tuple[str, ...]] = {
     "meeting": ("meeting_report", "coach", "head_trader_chair"),
+    # an agent's assistants (`brain/assistants.py`) are paid from that agent's own line
+    "head_trader": ("head_trader", "head_trader_assistant"),
 }
 
 

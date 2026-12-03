@@ -59,6 +59,9 @@ class SessionConfig(Frozen):
     fix_window: EventWindow = EventWindow(before_min=3, after_min=3)
     fix_times_london: tuple[str, ...] = ("10:30", "15:00")
     trade_only_hours_utc: tuple[int, int] | None = None  # e.g. (7, 17) restricts entries
+    # holiday closures, each (from, to) in UTC like "2026-12-24T18:00": the market counts as
+    # closed in between, so nothing is entered and the pre-break buffer runs before the start
+    closures: tuple[tuple[str, str], ...] = ()
 
 
 class StrategyConfig(Frozen):

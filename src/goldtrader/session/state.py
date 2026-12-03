@@ -63,7 +63,7 @@ class SessionClock:
 
     def __init__(self, cfg: SessionConfig, *, include_fixes: bool = True) -> None:
         self.cfg = cfg
-        self.schedule = Schedule(cfg.hours, cfg.dst_mode)
+        self.schedule = Schedule(cfg.hours, cfg.dst_mode, closures=cfg.closures)
         self.windows = EventWindows(cfg)
         self.include_fixes = include_fixes
 

@@ -47,6 +47,7 @@ UNSEEN_MIN_T = 2.0
 UNSEEN_PER_NIGHT = 3
 WAITING = "cleared the search years; waits for a turn on the unseen years"
 KEEP_NEAR = 15  # near misses kept in `setups` each night, for the page and the Researcher
+HEAD_DAYS = 150  # the Head trader's own setups are re-tested on as many days as it tested them
 PLAN_SHARE = 0.5  # of the new setups follow the Researcher's plan; the rest search everywhere
 STAT_MIN_TRADES = 50  # a setup with fewer trades says nothing about its conditions
 GOOD_T = 2.0  # a t-value from which a setup counts as promising in the per-condition table
@@ -419,6 +420,30 @@ def run(
             )
             dropped += 1
             say(f"Setup #{sid} '{name}' no longer passes on the newest prices: {res['why_not']}")
+    # the Head trader's own passes (its lighter test on the last months) go stale too: they are
+    # run again here each night, not inside its paid look
+    try:
+        recent = search[search["time"] >= int(search["time"].iloc[-1]) - HEAD_DAYS * 86400]
+        recent_a = None
+        for sid, name, sj in conn.execute(
+            "SELECT id, name, spec_json FROM setups WHERE agent='head_trader' AND passes=1 "
+            "AND status='active'"
+        ).fetchall():
+            try:
+                spec = SetupSpec(**json.loads(sj))
+            except Exception:  # noqa: BLE001 - a row from an older version
+                continue
+            recent_a = tester.arrays(recent) if recent_a is None else recent_a
+            res = {**tester.evaluate(spec, recent, recent_a), "tested_ms": now_ms}
+            conn.execute(
+                "UPDATE setups SET result_json=?, tested_ms=?, passes=? WHERE id=?",
+                (json.dumps(res), now_ms, int(bool(res["passes"])), sid),
+            )
+            if not res["passes"]:
+                dropped += 1
+                say(f"Setup #{sid} '{name}' no longer passes: {res['why_not']}")
+    except Exception:  # noqa: BLE001 - the search must run even when this check cannot
+        log.exception("factory: the Head trader's setups could not be re-tested")
     summary["dropped"] = dropped
 
     # 2. the search

@@ -410,7 +410,7 @@ def go_live_checklist(
     checks: list[Check] = []
 
     # uptime
-    schedule = Schedule(cfg.session.hours, cfg.session.dst_mode)
+    schedule = Schedule(cfg.session.hours, cfg.session.dst_mode, closures=cfg.session.closures)
     share, hit, expected = uptime_share(conn, schedule, start, now_ms)
     if share is None:
         checks.append(("uptime", False, "no OPEN hours in the period"))

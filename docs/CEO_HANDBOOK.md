@@ -126,4 +126,9 @@ Stop-ScheduledTask -TaskName goldtrader-brain; Get-CimInstance Win32_Process | W
   next real look before calling the change live; the tests use a fake provider and cannot see
   this. A failed look now raises the alert `head_trader_failed`. To clear a breaker after the
   cause is fixed: stop the brain, delete the agent's row in `breaker_state`, start the brain.
+- Holiday closures (`session.closures` in `config/demo.yaml`) are assumptions, 18:00 UTC on
+  24 and 31 Dec until the Sunday open. Exness's holiday page could not be read. Ask the owner
+  for the broker's holiday email and replace them; add each new holiday the same way.
+- Assistants (`brain/assistants.py`, D-107): the Head trader may hire up to three and ask
+  8 questions a day. Watch whether it uses them and whether the answers change anything.
 - Commits since 2026-11-30 are local and not pushed.

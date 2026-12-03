@@ -7,6 +7,12 @@ account:
 session:
   dst_mode: auto
   pre_break_buffer_min: 15
+  # Holiday closures in UTC. NOT the broker's published hours (its page could not be read on
+  # 2026-12-03): cautious assumptions, earlier than the usual exchange close (18:45 UTC) and
+  # shut until the normal Sunday open. Replace with the times from Exness's holiday email.
+  closures:
+    - ["2026-12-24T18:00", "2026-12-27T23:05"]  # Christmas Eve early close, Christmas Day
+    - ["2026-12-31T18:00", "2027-01-03T23:05"]  # New Year's Eve early close, New Year's Day
 strategies:
   - id: trend_atr_v1
     kind: trend_atr
