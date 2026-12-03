@@ -470,7 +470,9 @@ def gateway(
     from goldtrader.process.lock import acquire
     from goldtrader.secrets import all_secret_values, get_secret
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    from goldtrader.process.console import setup as _log_setup
+
+    _log_setup("gateway", Path(db).parent)  # a file, not the console: see process/console.py
     install_redaction(logging.getLogger(), all_secret_values())
     cfg = _load(config)
     state_dir = Path(cfg.data.db_dir)
@@ -569,7 +571,9 @@ def brain(
     from goldtrader.process.lock import acquire
     from goldtrader.secrets import all_secret_values, get_secret
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    from goldtrader.process.console import setup as _log_setup
+
+    _log_setup("brain", Path(db).parent)  # a file, not the console: see process/console.py
     install_redaction(logging.getLogger(), all_secret_values())
     cfg = _load(config)
     state_dir = Path(cfg.data.db_dir)
@@ -1282,7 +1286,9 @@ def signals_run(
     from goldtrader.signals import telegram_user as tu
     from goldtrader.signals.service import SignalService, make_ai
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    from goldtrader.process.console import setup as _log_setup
+
+    _log_setup("signals", Path(db).parent)  # a file, not the console: see process/console.py
     logging.getLogger("telethon").setLevel(logging.WARNING)
     install_redaction(logging.getLogger(), all_secret_values())
     cfg = _load(config)

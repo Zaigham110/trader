@@ -131,4 +131,11 @@ Stop-ScheduledTask -TaskName goldtrader-brain; Get-CimInstance Win32_Process | W
   for the broker's holiday email and replace them; add each new holiday the same way.
 - Assistants (`brain/assistants.py`, D-107): the Head trader may hire up to three and ask
   8 questions a day. Watch whether it uses them and whether the answers change anything.
+- 2026-12-03: the brain stood still from 03:23 to 04:05 UTC, process alive, watchdog silent.
+  Most likely cause: a click in its console window (Windows pauses all console output while
+  text is selected) blocked every thread at its next log line, the watchdog included. Not
+  proven: no log was kept. Since then `process/console.py` switches that mode off and logs go
+  to `state/brain.log`, `state/gateway.log`, `state/signals.log`; the watchdog no longer
+  waits on the log. Still open: nobody alerts the owner when the brain stops, because the
+  brain sends the alerts. The signals process gets the fix at its next restart.
 - Commits since 2026-11-30 are local and not pushed.

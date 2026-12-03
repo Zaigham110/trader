@@ -73,7 +73,16 @@ class Watchdog:
                 reason += f": {self.detail()}"
             except Exception:  # noqa: BLE001 - nothing may stop the exit
                 pass
-        log.critical("watchdog: %s; ending the process so it is restarted", reason)
+        # Nothing below may wait on the log: on 2026-12-03 the log itself was what had blocked
+        # (a paused console), and this call, made first, kept the watchdog from ever exiting.
+        said = threading.Thread(
+            target=lambda: log.critical(
+                "watchdog: %s; ending the process so it is restarted", reason
+            ),
+            daemon=True,
+        )
+        said.start()
+        said.join(2.0)
         self._dump(reason)
         if self.on_exit is not None:
             try:
